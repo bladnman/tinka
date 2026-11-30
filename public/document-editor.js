@@ -3,6 +3,7 @@
 // ⌘⇧7/⌘⇧8/⌘⇧9 lists, clickable checkboxes. Autosaves about 800 ms after typing stops and
 // on blur through PUT /api/documents/:itemId with baseRevision; unedited blocks keep their
 // exact source (serializeDocument). Escape or ⌘Enter ends editing (saved).
+import {swapFetch} from "./update-hold.js";
 import {markdownToDom,domToMarkdown,serializeDocument,titleFromMarkdown,safeUrl} from "./document-markdown.js";
 import {parseMarkdown,documentTextMap,locateTextAnchor} from "./markdown-document.js";
 
@@ -19,7 +20,7 @@ export async function bytesRevision(bytes) {
 }
 let workspaceHeader;
 async function workspaceId() {
-  workspaceHeader ||= fetch("/api/config", {cache:"no-store"}).then(r => r.json()).then(c => c.workspaceId).catch(error => { workspaceHeader = null; throw error; });
+  workspaceHeader ||= swapFetch("/api/config", {cache:"no-store"}).then(r => r.json()).then(c => c.workspaceId).catch(error => { workspaceHeader = null; throw error; });
   return workspaceHeader;
 }
 
@@ -119,12 +120,18 @@ export function startDocumentEditor(options) {
     inflight = (async () => {
       status("saving");
       try {
-        const response = await fetch(`/api/documents/${encodeURIComponent(itemId)}`, {method:"PUT",
-          headers:{"Content-Type":"application/json", "x-tinka-workspace":await workspaceId()}, body:JSON.stringify({text:bom + value, baseRevision:revision})});
+        const wsId = await workspaceId();
+        const response = await swapFetch(`/api/documents/${encodeURIComponent(itemId)}`, {method:"PUT",
+          headers:{"Content-Type":"application/json", "x-tinka-workspace":wsId}, body:JSON.stringify({text:bom + value, baseRevision:revision})}, {workspaceId:wsId});
         const data = await response.json().catch(() => ({}));
+        const expectedRevision = await sourceRevision(bom + value);
+        if (response.status === 409 && data.currentRevision === expectedRevision) {
+          saved = value; savedAny = true; revision = expectedRevision;
+          status("saved", "", {revision, reanchored:null}); paintMarks(); return true;
+        }
         if (response.status === 409 && (data.currentRevision || /changed/i.test(data.error || ""))) { conflict = true; bar.hidden = false; status("conflict", "Changed elsewhere"); return false; }
         if (!response.ok) throw new Error(data.error || `Save failed (${response.status}).`);
-        saved = value; savedAny = true; revision = typeof data.revision === "string" ? data.revision : await sourceRevision(bom + value);
+        saved = value; savedAny = true; revision = typeof data.revision === "string" ? data.revision : expectedRevision;
         status("saved", "", {revision, reanchored:data.reanchored || null}); paintMarks(); return true;
       } catch (error) { status("error", error.message); return false; }
       finally { inflight = null; }

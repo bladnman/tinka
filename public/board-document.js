@@ -2,6 +2,7 @@
 // Markdown document in place on its card. The card's own page (media.html) does the editing
 // (document-editor.js) and saves through PUT /api/documents/:itemId; this side starts and ends
 // it, shows a small Saving/Saved hint, and applies the auto title. No modal, no toolbar.
+import {swapFetch} from "./update-hold.js";
 import {toast,fieldFact} from "./workspace.js";
 
 const DEFAULT_TITLE = "Untitled";
@@ -36,7 +37,7 @@ export async function createBoardDocument(board, point) {
   let data;
   try {
     data = await queued(board, async () => {
-      const result = await json(await fetch("/api/documents", {method:"POST", headers:headers(board), body:JSON.stringify(body)}));
+      const result = await json(await swapFetch("/api/documents", {method:"POST", headers:headers(board), body:JSON.stringify(body)}, {workspaceId:board.config.workspaceId}));
       board.client.revision = Math.max(board.client.revision,result.revision);
       return result;
     });

@@ -1,12 +1,12 @@
 // Tinka's own updates, where Tinka already says "Live": the board's floating
 // status line and Home's live line (on phones, a pill). A compatible update is
 // quiet grey text; a major one has the accent and a dot and asks first in a
-// dialog. Installing pauses editing (writes wait), then offers the existing
-// Refresh; nothing reloads by itself. "Copy a request for your agent" is always
-// there, and it is the only route when an update needs review. The settings are
-// the CLI's own (`update policy notify|auto|off`, `update later`), shown in the
-// board Inspector as Ask first / Automatic / Off.
-import {holdWrites, releaseWrites} from './update-hold.js';
+// dialog. Installing pauses editing (writes wait); the tab that clicked Update
+// reloads automatically once pending writes flush, while other open tabs or
+// CLI updates show the passive Refresh button. The settings are the CLI's own
+// (`update policy notify|auto|off`, `update later`), shown in the board
+// Inspector as Ask first / Automatic / Off.
+import {holdWrites, releaseWrites, setPageVersion, waitForWritesIdle} from './update-hold.js';
 
 const ICON = {
   up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/></svg>',
@@ -14,13 +14,13 @@ const ICON = {
   ext: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5"/></svg>',
   check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>',
 };
-const POLL_MS = 1500, GIVE_UP_MS = 5 * 60 * 1000;
+const POLL_MS = 600, GIVE_UP_MS = 5 * 60 * 1000;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const $ = selector => document.querySelector(selector);
 const line = $('.canvas-footer .status-line');
 const surface = line ? 'board' : $('.masthead .live') ? 'home' : null;
 let config = {}, view = null, pageVersion = null;
-let phase = 'idle', target = null, localFailure = null, pollTimer = null, giveUpAt = 0, popover = null, aboutMessage = '';
+let phase = 'idle', target = null, initiatedHere = false, localFailure = null, pollTimer = null, giveUpAt = 0, popover = null, aboutMessage = '';
 let refreshTimer = null, refreshing = null, refreshRetryAt = 0, refreshError = null, viewEpoch = 0;
 
 async function getView() {
@@ -42,7 +42,8 @@ const preference = body => {
   });
 };
 
-// What the status line shows, if anything.
+// What the status line shows, if anything. Silent background check failures stay
+// inside the Inspector's Tinka section rather than nagging on the canvas.
 function current() {
   if (!view?.installed) return null;
   if (phase === 'ready') return {kind: 'ready', display: target};
@@ -50,8 +51,7 @@ function current() {
   if (localFailure) return localFailure;
   const notice = view.notice;
   if (notice && !notice.snoozed && notice.kind !== 'deferred' && notice.version) return notice;
-  if (notice?.snoozed) return null;
-  return view.policy !== 'off' && (view.checkFailed || refreshError) ? {kind:'check-failed'} : null;
+  return null;
 }
 
 function checkStatus() {
@@ -66,11 +66,10 @@ const checkStatusHtml = () => checkStatus() ? `<p class="update-check-status">${
 // ---- Agent requests: the user's words, with the exact command ----------------
 function request(notice) {
   const command = view.agentCommand, to = notice.display, have = view.display, major = notice.major ? ' --major' : '';
-  const commit = view.pin ? ', then commit the updated tinka/project.json' : '';
-  if (notice.kind === 'review') return `Tinka ${to} is available for this project (${view.project}), but Tinka says this copy needs a review before it can update itself (${notice.reason}).\n\nPlease check what Tinka found, tell me, and update Tinka to ${to} if it is safe${notice.major ? `. It is a major update, so ask me before installing it` : ''}:\n${command} now${major}${view.pin ? '\n\nThen commit the updated tinka/project.json.' : ''}`;
+  if (notice.kind === 'review') return `Tinka ${to} is available for this project (${view.project}), but Tinka says this copy needs a review before it can update itself (${notice.reason}).\n\nPlease check what Tinka found, tell me, and update Tinka to ${to} if it is safe${notice.major ? `. It is a major update, so ask me before installing it` : ''}:\n${command} now${major}`;
   if (notice.kind === 'failed') return `Tinka tried to update this project (${view.project}) to ${to} and stopped. It says it is still on ${have}.\nReason: ${notice.reason}\n\nPlease check what happened (${command} status) and, if it is safe, try again${notice.major ? ' with the same consent I gave' : ''}:\n${command} now${major}`;
-  if (notice.major) return `Please update Tinka in this project (${view.project}) to ${to}.\nI know ${to} is a major update, and I agree to install it.\n\nRun:\n${command} now --major\n\nTell me when Tinka is back${commit}.`;
-  return `Please update Tinka in this project (${view.project}) to ${to}.\n\nRun:\n${command} now\n\nTell me when Tinka is back${commit}.`;
+  if (notice.major) return `Please update Tinka in this project (${view.project}) to ${to}.\nI know ${to} is a major update, and I agree to install it.\n\nRun:\n${command} now --major\n\nTell me when Tinka is back.`;
+  return `Please update Tinka in this project (${view.project}) to ${to}.\n\nRun:\n${command} now\n\nTell me when Tinka is back.`;
 }
 // The clipboard may be unavailable; then the text is shown, selected, to copy by hand.
 async function copy(text, status, done) {
@@ -121,7 +120,7 @@ const notesLink = (label = "What's new") => view.latest?.notes ? `<a class="upda
 function compatiblePopover(anchor, notice) {
   const pop = openPopover(anchor, `<div class="update-pop-body">${eyebrow()}<h4>Tinka ${esc(notice.display)} is available</h4><p class="update-copy">You have ${esc(view.display)}. This is a compatible update: your boards, notes and files stay as they are.</p>
   <div class="update-row"><button class="tk-btn tk-primary" type="button" data-update="install">Update now</button><button class="tk-btn tk-tonal" type="button" data-update="later">Later</button>${notesLink()}</div>
-  <p class="update-meta">Tinka restarts for a few seconds. Open boards wait, then offer Refresh.</p>
+  <p class="update-meta">Tinka restarts for a few seconds; changes wait while it updates, then this tab reloads.</p>
   <div class="tk-msep"></div>
   <label class="update-switch"><input type="checkbox" data-update="auto"${view.policy === 'auto' ? ' checked' : ''}><span>Install compatible updates automatically</span><small>Only as Tinka starts, never in the middle of your work. Major updates always ask.</small></label>
   <button class="tk-mi" type="button" data-update="agent">${ICON.copy}Copy a request for your agent</button><p class="update-status" role="status"></p></div>`, `Tinka ${notice.display} is available`);
@@ -154,18 +153,6 @@ function failedPopover(anchor, notice) {
   pop.querySelector('[data-update=retry]')?.addEventListener('click', event => install(notice, {status, button: event.currentTarget, consent: notice.major}));
   pop.querySelector('[data-update=agent]').onclick = () => copy(request({...notice, kind: 'failed'}), status, 'Details copied. Paste them into your agent conversation.');
 }
-function checkFailedPopover(anchor) {
-  const pop = openPopover(anchor, `<div class="update-pop-body">${eyebrow()}<h4>Could not check for updates</h4><p class="update-copy">Tinka will try again while this project is open. You can keep working.</p><button class="tk-btn tk-tonal" type="button" data-update="check">Check now</button><p class="update-status" role="status"></p></div>`, 'Update check unavailable');
-  pop.querySelector('[data-update=check]').onclick = async event => {
-    event.currentTarget.disabled = true;
-    try {
-      await preference({action:'check'});
-      if (!view.checkFailed) closePopover();
-      else pop.querySelector('.update-status').textContent = 'The update check is still unavailable.';
-    } catch(error) { pop.querySelector('.update-status').textContent = error.message; }
-    finally { if(pop.isConnected)pop.querySelector('[data-update=check]').disabled = false; }
-  };
-}
 async function later(status) {
   try { await preference({action: 'later'}); closePopover({focus: false}); }
   catch (error) { status.textContent = error.message; }
@@ -183,7 +170,7 @@ function consent(notice) {
   <ul class="update-facts">
   <li>${ICON.check}<span>Your boards, notes and files stay exactly as they are.</span></li>
   <li>${ICON.check}<span>Tinka keeps a copy of ${esc(view.display)} and goes back to it if ${esc(notice.display)} doesn't start.</span></li>
-  <li>${ICON.check}<span>Tinka restarts for a few seconds. Open boards wait, then offer Refresh.</span></li>
+  <li>${ICON.check}<span>Tinka restarts for a few seconds; changes wait while it updates, then this tab reloads.</span></li>
   <li>${ICON.check}<span>Only ${esc(view.project)} is updated. Other projects keep their own Tinka.</span></li></ul>
   ${notesLink(`What's new in ${esc(notice.display)}`).replace('class="update-notes"', 'class="update-link"')}
   <div class="dialog-bottom"><span>Not now? Later asks again tomorrow.</span><div class="dialog-buttons"><button class="tk-btn tk-tonal" type="button" data-update="later" autofocus>Later</button><button class="tk-btn tk-primary" type="button" data-update="yes">Update to ${esc(notice.display)}</button></div></div>
@@ -201,22 +188,25 @@ function consent(notice) {
   dialog.querySelector('[data-update=later]').focus();
 }
 
-// ---- Installing: editing waits, then Refresh ---------------------------------
+// ---- Installing: editing waits, then initiating tab reloads ------------------
 async function install(notice, {status, button, consent: yes = false, dialog} = {}) {
   ++viewEpoch;
   if (button) button.disabled = true;
+  initiatedHere = true;
   try {
     const result = await post('/api/update/install', {version: notice.version, ...(notice.major && yes ? {consent: 'major'} : {})});
     dialog?.close(); closePopover();
     localFailure = null;
-    startWaiting(result.install);
+    startWaiting(result.install, {initiated: true});
   } catch (error) {
+    if (phase !== 'updating') initiatedHere = false;
     if (status) status.textContent = error.message;
     if (button) button.disabled = false;
   }
 }
-function startWaiting(install) {
-  phase = 'updating'; target = install.display; giveUpAt = Date.now() + GIVE_UP_MS;
+function startWaiting(installInfo, {initiated = false} = {}) {
+  if (initiated) initiatedHere = true;
+  phase = 'updating'; target = installInfo?.display || target || 'latest'; giveUpAt = Date.now() + GIVE_UP_MS;
   holdWrites();
   document.body.classList.add('tinka-updating');
   render(); clearTimeout(pollTimer); pollTimer = setTimeout(poll, POLL_MS);
@@ -226,19 +216,37 @@ function stopWaiting() {
   document.body.classList.remove('tinka-updating');
   releaseWrites();
 }
+window.addEventListener('tinka:updating', event => {
+  const detail = event.detail || {};
+  if (!view?.installed) return;
+  localFailure = null;
+  if (phase === 'updating') {
+    if (detail.display && !target) { target = detail.display; render(); }
+    return;
+  }
+  startWaiting({display: detail.display || detail.to || target || 'latest', to: detail.to}, {initiated: false});
+});
 async function poll() {
   let next = null;
   try { next = await getView(); } catch {}
   if (next && next.install?.state !== 'running') {
+    const autoReload = initiatedHere && next.version !== pageVersion;
+    initiatedHere = false;
     view = next; stopWaiting();
-    if (next.version !== pageVersion) { phase = 'ready'; target = next.display; }
-    else {
+    if (next.version !== pageVersion) {
+      await waitForWritesIdle(5000);
+      if (autoReload && typeof window.__tinkaAutoReload === 'function') {
+        try { if (await window.__tinkaAutoReload()) return; } catch {}
+      }
+      phase = 'ready'; target = next.display;
+    } else {
       phase = 'idle';
       if (next.install?.state === 'failed') localFailure = {kind: 'failed', version: next.install.to, display: next.install.display, major: next.install.major, reason: next.install.reason};
     }
     render(); return;
   }
   if (Date.now() > giveUpAt) {
+    initiatedHere = false;
     stopWaiting(); phase = 'idle';
     localFailure = {kind: 'failed', lost: true, version: target, display: target, major: false, reason: "Tinka didn't come back within five minutes."};
     render(); return;
@@ -250,11 +258,9 @@ async function poll() {
 function chipHtml(state) {
   if (state.kind === 'busy') return `<span class="update-pulse" aria-hidden="true"></span><span>Updating to ${esc(state.display)}…<span class="update-long"> changes wait</span></span>`;
   if (state.kind === 'failed') return `<span>Update didn't finish</span>`;
-  if (state.kind === 'check-failed') return '<span>Check failed</span>';
   return `${state.major ? '' : ICON.up}<span>Tinka ${esc(state.display)}<span class="update-long"> available</span></span>`;
 }
 function open(state, anchor) {
-  if (state.kind === 'check-failed') return checkFailedPopover(anchor);
   if (state.kind === 'failed') return failedPopover(anchor, state);
   if (state.kind === 'review') return reviewPopover(anchor, state);
   if (state.major) return consent(state);
@@ -272,18 +278,18 @@ function render() {
     const refresh = $('#live-refresh');
     if (surface === 'board' && refresh) {
       // The board's own Refresh saves the view and any notes before reloading.
-      refresh.querySelector('.refresh-detail').textContent = `Tinka ${target} is ready · `;
-      refresh.setAttribute('aria-label', `Tinka ${target} is ready · Refresh`);
+      refresh.querySelector('.refresh-detail').textContent = `Tinka ${target} updated · `;
+      refresh.setAttribute('aria-label', `Tinka ${target} updated · Refresh`);
       refresh.hidden = false;
     } else if (host) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'update-refresh';
-      button.innerHTML = `<span class="refresh-detail">Tinka ${esc(target)} is ready · </span>Refresh`;
+      button.innerHTML = `<span class="refresh-detail">Tinka ${esc(target)} updated · </span>Refresh`;
       button.onclick = () => location.reload();
       host.append(button);
     }
   } else if (state && host) {
-    const kind = state.kind === 'busy' ? 'busy' : state.kind === 'failed' ? 'failed' : state.kind === 'review' ? 'review' : state.kind === 'check-failed' ? 'check' : state.major ? 'major' : 'minor';
+    const kind = state.kind === 'busy' ? 'busy' : state.kind === 'failed' ? 'failed' : state.kind === 'review' ? 'review' : state.major ? 'major' : 'minor';
     if (surface === 'board' && !host.querySelector('.update-sep')) host.insertAdjacentHTML('beforeend', '<span class="update-sep" aria-hidden="true"></span>');
     const chip = host.querySelector('.update-chip') || document.createElement('button');
     chip.type = 'button'; chip.className = 'update-chip'; chip.dataset.kind = kind;
@@ -303,7 +309,7 @@ function aboutStatus() {
   const have = `<b>${esc(view.display)}</b>`;
   if (!view.installed) return `${have} · running from source`;
   if (phase === 'updating') return `${have} · updating to ${esc(target)}…`;
-  if (phase === 'ready') return `${have} · ${esc(target)} is ready: Refresh to use it`;
+  if (phase === 'ready') return `${have} · ${esc(target)} updated: Refresh to use it`;
   const notice = view.notice, latest = view.latest;
   if (notice?.kind === 'deferred') return `${have} · ${esc(notice.display)} installs next time Tinka starts`;
   if (notice?.kind === 'failed' || localFailure) return `${have} · the update to ${esc((localFailure || notice).display)} didn't finish`;
@@ -325,7 +331,7 @@ function renderAbout() {
   ${view.installed ? `<div class="update-about-row"><span>Updates</span><div class="tk-seg" role="group" aria-label="Tinka updates for this project">${[['notify', 'Ask first'], ['auto', 'Automatic'], ['off', 'Off']].map(([value, label]) => `<button type="button" data-policy="${value}" aria-pressed="${view.policy === value}"${phase !== 'idle' ? ' disabled' : ''}>${label}</button>`).join('')}</div></div>
   <small>Automatic installs compatible updates as Tinka starts. Major updates always ask.</small>` : '<small>A source checkout updates through Git, not from here.</small>'}
   ${view.installed && view.policy !== 'off' ? `<small class="update-check-status">${esc(checkStatus())}</small>` : ''}
-  ${updated && view.pin ? `<small>Updated from ${esc(view.install.from)} on this Mac. Commit the changed tinka/project.json with your project.</small>` : ''}
+  ${updated ? `<small>Updated from ${esc(displayFrom(view.install.from))} on this Mac.</small>` : ''}
   <small class="update-about-message" role="status">${esc(aboutMessage)}</small>`;
   section.querySelector('[data-update=check]')?.addEventListener('click', async event => {
     event.currentTarget.disabled = true; aboutMessage = 'Checking…'; renderAbout();
@@ -346,6 +352,7 @@ function renderAbout() {
     section.querySelector(`[data-policy="${policy}"]`)?.focus({preventScroll: true});
   }));
 }
+const displayFrom = value => String(value ?? '').replace(/^(\d+\.\d+)\.0$/, '$1');
 
 // The server owns the per-project throttle across tabs. This page only wakes
 // while visible, using the updater's next due time; installs keep their own poll.
@@ -387,7 +394,7 @@ async function refreshView() {
 }
 async function start() {
   if (!surface || new URLSearchParams(location.search).has('overview')) return;
-  try { config = await (await fetch('/api/config', {cache: 'no-store'})).json(); pageVersion = config.version; view = await getView(); }
+  try { config = await (await fetch('/api/config', {cache: 'no-store'})).json(); pageVersion = config.version; setPageVersion(config.version); view = await getView(); }
   catch { return; }
   if (view.install?.state === 'running') startWaiting(view.install);
   else render();

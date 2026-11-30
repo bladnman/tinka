@@ -5,16 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {main as cli} from '../cli.mjs';
-import {TINKA_SECTION,TINKA_START,TINKA_END,PREVIOUS_TINKA_SECTIONS,tinkaBlock} from '../lib/project.mjs';
+import {TINKA_SECTION,TINKA_START,TINKA_END,PREVIOUS_TINKA_SECTIONS,tinkaBlock,tinkaGuideBlock} from '../lib/project.mjs';
 
 const [ONE_LINER,UNMARKED_0_7_6]=PREVIOUS_TINKA_SECTIONS;
 const BLOCK=tinkaBlock();
+const GUIDE_BLOCK=tinkaGuideBlock('design/boards');
 const crlf=text=>text.replaceAll('\n','\r\n');
 const exists=file=>access(file).then(()=>true,()=>false);
-async function project(files,{pinned=true}={}){
+async function project(files,{initialized=true}={}){
   const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'tinka-agent-section-')));
-  // A minimal existing portable pin, as an installed project has.
-  if(pinned){await mkdir(path.join(root,'tinka'));await writeFile(path.join(root,'tinka/project.json'),JSON.stringify({schemaVersion:1,version:'0.7.5',projectLabel:path.basename(root),boards:'design/boards',repo:'bladnman/tinka'}));}
+  if(initialized){await mkdir(path.join(root,'tinka'));await writeFile(path.join(root,'tinka/project.json'),JSON.stringify({schemaVersion:1,projectLabel:path.basename(root),boards:'design/boards',repo:'bladnman/tinka'}));}
   for(const [name,content] of Object.entries(files))await writeFile(path.join(root,name),content);
   return {root,init:()=>cli(['project','init','--project',root]),instructions:()=>cli(['project','instructions','--project',root]),
     read:name=>readFile(path.join(root,name),'utf8'),done:()=>rm(root,{recursive:true,force:true})};
@@ -110,19 +110,100 @@ test('CRLF instruction files keep their line endings',async()=>{
 });
 
 test('project instructions requires a Tinka project',async()=>{
-  const plain=await project({'AGENTS.md':`${ONE_LINER}\n`},{pinned:false});
+  const plain=await project({'AGENTS.md':`${ONE_LINER}\n`},{initialized:false});
   try{
     await assert.rejects(plain.instructions(),/No tinka\/project\.json/);
     assert.equal(await plain.read('AGENTS.md'),`${ONE_LINER}\n`);
   }finally{await plain.done();}
 });
 
-test('a new TINKA.md says to share the direct link and, when useful, a picture; an existing one is kept',async()=>{
-  const fresh=await project({},{pinned:false});
-  const custom=await project({'TINKA.md':'# Our own Tinka notes\n'},{pinned:false});
+test('TINKA.md is marker-managed with unpinned instructions, while preserving pure-custom and mixed-custom prose',async()=>{
+  const historicalStock=`## Restore on a new machine
+
+With Node.js 22 or newer, run from the project root:
+
+\`\`\`sh
+node tinka/setup.mjs
+node tinka/app/cli.mjs start --config tinka/local/config.json
+\`\`\`
+
+Setup installs the version pinned in [tinka/project.json](tinka/project.json),
+checks the archive checksum, and rebuilds this machine's config using relative
+project paths. Open the URL printed by start. No global skill or registry is
+needed. Setup prefers a matching committed \`tinka/packages/tinka-vVERSION.zip\`
+and \`.sha256\` sidecar; otherwise it needs network access, or a local ZIP and
+checksum passed with \`--zip PATH --checksum PATH\`.
+
+## Comments for you
+
+People leave comments for you on the boards. When the user mentions notes,
+comments, feedback or a review, or pastes a "Send to agent" line, run:
+
+\`\`\`sh
+node tinka/app/cli.mjs inbox --config tinka/local/config.json
+\`\`\`
+
+Work each thread: read it, use its \`refs\` to find what it points at, make the change,
+then reply with what changed and mark it addressed (or ask a question). Never resolve
+a person's comment; they resolve it. The agent guide's "Working your comment inbox"
+has the exact calls. Before finishing any Tinka task, check the inbox once. For live
+pickup, run \`inbox --watch\` in the background: it returns when a comment arrives.
+
+## What travels with Git
+
+Commit \`TINKA.md\`, the project's \`AGENTS.md\` pointer, \`tinka/project.json\`,
+\`tinka/setup.mjs\`, \`tinka/.gitignore\`, and all of \`design/boards/\`, including
+\`.tinka\` metadata and historical files. Browser-only view preferences are local.
+\`tinka/app/\` and \`tinka/local/\` are ignored: setup restores the app and recreates
+config, logs, and process state. Check the actual staged files; a dot folder is
+not automatically ignored by Git.
+
+Upgrade deliberately with \`node tinka/setup.mjs --version X.Y.Z\`, then review and
+commit the changed version pin and its offline package when included. Setup keeps
+existing board data and does not silently upgrade a checkout to the latest
+release.
+
+## Update checks
+
+Starting this instance checks GitHub at most once per day. Its default policy is Notify:
+compatible updates are announced without replacing the app. Use
+\`node tinka/app/cli.mjs update --config tinka/local/config.json now\` to install
+a reviewed compatible update, or replace \`now\` with \`later\` to defer for 24 hours.
+\`policy auto\` opts into compatible updates; \`policy notify\` restores notifications
+and \`policy off\` disables checks. Existing running instances retain their URL.
+
+The saved \`tinka/setup.mjs\` and this custom guide are preserved during upgrades.
+For an installation made with an older setup helper, use the current published
+standalone \`tinka-install.mjs\` once to establish the installed-file baseline before
+enabling automatic updates. App replacement does not migrate board data.`;
+
+  const customHeader=`# Tinka in this project
+
+This development workspace keeps its own design boards in \`design/boards\`.`;
+  const customMiddle=`## How this project uses Tinka
+
+Board \`tinka-direction\` holds visual design explorations for Tinka itself.
+Never edit historical prototypes without explicit user direction.`;
+  const customFooter=`## Accepted board conventions
+
+Keep comparison notes concise and link to the exact placement.`;
+
+  const fresh=await project({},{initialized:false});
+  const pureCustom=await project({'TINKA.md':'# Our own Tinka notes\n\nKeep every word of this note.\n'},{initialized:false});
+  const mixedCustom=await project({'TINKA.md':`${customHeader}\n\n${customMiddle}\n\n${historicalStock}\n\n${customFooter}\n`},{initialized:false});
+  const crlfMixed=await project({'TINKA.md':crlf(`${customHeader}\n\n${historicalStock}\n`)},{initialized:false});
+  const unmatchedGuide=await project({'TINKA.md':`# Notes\n\n${TINKA_START}\nBroken section\n`},{initialized:false});
   try{
-    await fresh.init();await custom.init();
+    await fresh.init();
+    await pureCustom.init();
+    await mixedCustom.init();
+    await crlfMixed.init();
+    const unmatchedMessage=await unmatchedGuide.init();
+
     const text=await fresh.read('TINKA.md');
+    assert(text.includes(TINKA_START)&&text.includes(TINKA_END));
+    assert.match(text,/## Install or update Tinka/);
+    assert.match(text,/`node tinka\/setup\.mjs` installs or updates Tinka to the latest release/);
     assert.match(text,/## Open or return to this project's boards/);
     assert.match(text,/run this every time, even if an old URL still answers/);
     assert.match(text,/node tinka\/app\/cli\.mjs start --config tinka\/local\/config\.json/);
@@ -133,11 +214,37 @@ test('a new TINKA.md says to share the direct link and, when useful, a picture; 
     assert.match(text,/node tinka\/app\/cli\.mjs item shot ITEM_ID --config tinka\/local\/config\.json --out \/absolute\/shot\.png/);
     assert.match(text,/node tinka\/app\/cli\.mjs board overview BOARD_ID --config tinka\/local\/config\.json --out/);
     assert.match(text,/`--width 390` for a phone-sized page/);
-    // Any coding agent finds its comment inbox through TINKA.md, with no hook.
-    assert.match(text,/## Comments for you\n/);assert.match(text,/node tinka\/app\/cli\.mjs inbox --config tinka\/local\/config\.json/);assert.match(text,/Never resolve\na person's comment/);assert.match(text,/Before finishing any Tinka task, check the inbox once\./);assert.match(text,/run `inbox --watch` in the background/);
-    // Version numbers live in tinka/project.json and the checksum sidecars, never copied into TINKA.md.
-    assert.match(text,/Do not copy version numbers or checksums into this file: `tinka\/project\.json`\nand `tinka\/packages\/\*\.sha256` are the record\./);
+    assert.match(text,/## Comments for you\n/);
+    assert.match(text,/node tinka\/app\/cli\.mjs inbox --config tinka\/local\/config\.json/);
+    assert.match(text,/Never resolve\na person's comment/);
+    assert.match(text,/Before finishing any Tinka task, check the inbox once\./);
+    assert.match(text,/run `inbox --watch` in the background/);
+    assert.match(text,/Tinka checks once a day for newer releases/);
+    assert.match(text,/To update a running or installed copy at any time, run\n`node tinka\/app\/cli\.mjs update --config tinka\/local\/config\.json` \(or\n`node tinka\/setup\.mjs`\)/);
+    assert.match(text,/Do not copy version numbers or checksums into this file:\n`tinka\/app\/INSTALLATION\.json` records the local installation\./);
+    assert.doesNotMatch(text,/pinned|--version X\.Y\.Z|tinka\/packages\//i);
     assert.doesNotMatch(text,/\d+\.\d+\.\d+/);
-    assert.equal(await custom.read('TINKA.md'),'# Our own Tinka notes\n');
-  }finally{await fresh.done();await custom.done();}
+
+    // Pure-custom TINKA.md keeps 100% of custom prose and appends the managed block once.
+    const pureResult=await pureCustom.read('TINKA.md');
+    assert.equal(pureResult,`# Our own Tinka notes\n\nKeep every word of this note.\n\n${GUIDE_BLOCK}\n`);
+    await pureCustom.init();
+    assert.equal(await pureCustom.read('TINKA.md'),pureResult);
+
+    // Mixed-custom (tinka_dev style) strips ONLY verbatim historical stock sections and preserves 100% of custom sections.
+    const mixedResult=await mixedCustom.read('TINKA.md');
+    assert.equal(mixedResult,`${customHeader}\n\n${customMiddle}\n\n${GUIDE_BLOCK}\n\n${customFooter}\n`);
+    assert.doesNotMatch(mixedResult,/pinned|--version X\.Y\.Z/i);
+    await mixedCustom.init();
+    assert.equal(await mixedCustom.read('TINKA.md'),mixedResult);
+
+    // CRLF endings are preserved when migrating TINKA.md.
+    assert.equal(await crlfMixed.read('TINKA.md'),crlf(`${customHeader}\n\n${GUIDE_BLOCK}\n`));
+
+    // Unmatched markers fail safe without clobbering.
+    assert.match(unmatchedMessage,/TINKA\.md has an unmatched Tinka marker/);
+    assert.equal(await unmatchedGuide.read('TINKA.md'),`# Notes\n\n${TINKA_START}\nBroken section\n`);
+  }finally{
+    for(const fixture of [fresh,pureCustom,mixedCustom,crlfMixed,unmatchedGuide])await fixture.done();
+  }
 });

@@ -1,3 +1,4 @@
+import {swapFetch} from "./update-hold.js";
 import {SelectionActionsMenu,MORE_SELECTION_ICON} from "./selection-actions.js";
 import {ARRANGE_ICON,arrangePositions,arrangeMenuMarkup,arrangeMenuKeys} from "./arrange.js";
 export {arrangePositions} from "./arrange.js";
@@ -1317,8 +1318,8 @@ export class WorkspaceBoard {
           this.pasteController = new AbortController();
           const timeout = setTimeout(() => this.pasteController.abort(),7000);
           try {
-            const response = await fetch("/api/link-preview",{method:"POST",headers:{"Content-Type":"application/json","x-tinka-workspace":this.config.workspaceId},
-              body:JSON.stringify({url:source.url}),signal:this.pasteController.signal});
+            const response = await swapFetch("/api/link-preview",{method:"POST",headers:{"Content-Type":"application/json","x-tinka-workspace":this.config.workspaceId},
+              body:JSON.stringify({url:source.url}),signal:this.pasteController.signal},{workspaceId:this.config.workspaceId});
             if (response.ok) metadata = await response.json();
           } catch {} finally { clearTimeout(timeout); }
         }

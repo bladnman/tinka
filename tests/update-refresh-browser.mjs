@@ -14,6 +14,7 @@ import {updateContext,CHECK_INTERVAL,CHECK_RETRY_INTERVAL} from '../lib/updates.
 import {listen,closeAppServer} from '../server.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
 const root=await mkdtemp(path.join(os.tmpdir(),'tinka-update-refresh-'));
+const ownEvidence=!process.env.TINKA_EVIDENCE_DIR;
 const evidence=process.env.TINKA_EVIDENCE_DIR||await mkdtemp(path.join(os.tmpdir(),'tinka-update-refresh-evidence-'));await mkdir(evidence,{recursive:true});
 let browser,server;const errors=[];let checks=0;
 const ok=(value,message)=>{assert(value,message);checks++;};
@@ -24,13 +25,14 @@ try {
  await applyOperation(config,{type:'createItem',boardId:'notes',item:{title:'Keep this note',content:{kind:'note',text:'The notes and navigation remain here.'},review:{note:'A saved review note.'}}});
  await applyOperation(config,{type:'createItem',boardId:'notes',item:{title:'Second review note',content:{kind:'note',text:'A second selected card.'}}});
  const original=await getBoardSnapshot(config,'notes');
- // A disposable installed marker is enough for this service test. It deliberately
- // has no pristine baseline, so discovered newer versions require review.
+ // Verify 24h rolling discovery interval (86,400,000ms).
+ ok(CHECK_INTERVAL===86400000&&CHECK_RETRY_INTERVAL===86400000,'Automatic discovery interval and retry throttle are rolling 24 hours');
+ // A disposable installed marker enables discovery; fetchLatest returns an explicit review reason.
  const app=path.join(root,'app');await mkdir(app);await writeFile(path.join(app,'INSTALLATION.json'),'{}');
  const updateContext_=await updateContext(config,app);let tick=Date.now(),calls=0,fail=false,releaseFirst;
  const held=new Promise(resolve=>releaseFirst=resolve);
  const next=config.version.replace(/\.(\d+)\./,(_,minor)=>`.${Number(minor)+1}.`);
- const initial={schemaVersion:1,appPath:updateContext_.app,configPath:config.configPath,policy:'notify',checkedAt:tick-CHECK_INTERVAL-1,lastSuccessfulCheckAt:tick-CHECK_INTERVAL-1,latest:{version:config.version}};
+ const initial={schemaVersion:1,appPath:updateContext_.app,configPath:config.configPath,policy:'notify',checkedAt:tick-CHECK_INTERVAL-1,lastAttemptAt:tick-CHECK_INTERVAL-1,lastSuccessfulCheckAt:tick-CHECK_INTERVAL-1,latest:{version:config.version}};
  await writeFile(updateContext_.statePath,JSON.stringify(initial));
  const updates=createUpdateService(config,{app,now:()=>tick,checkOptions:{fetchLatest:async()=>{calls++;if(calls===1)await held;if(fail)throw new Error('Fixture offline');return {version:next,review:'Review this fixture update.'};},downloadRelease:async()=>{throw new Error('Unexpected package download');},install:async()=>{throw new Error('Unexpected install');}}});
  server=await listen(config,{port:0,updates});const base=`http://127.0.0.1:${server.address().port}`;
@@ -71,14 +73,22 @@ try {
  // Even a direct refresh during an active install does not do discovery.
  const paths=installPaths(updateContext_);await writeFile(paths.record,JSON.stringify({schemaVersion:1,pid:process.pid,from:config.version,to:next,startedAt:tick}));
  await updates.preference({action:'refresh'});ok(calls===4,'Pending install skips metadata refresh');await rm(paths.record);
- // No prior newer offer: failed refresh is visibly different from up-to-date.
- await writeFile(updateContext_.statePath,JSON.stringify({...initial,checkedAt:tick-CHECK_INTERVAL-1,lastSuccessfulCheckAt:lastSuccess}));
- await page.goto(base+'/boards/notes/');await page.locator('.update-chip[data-kind="check"]').waitFor();ok(await page.locator('.update-chip').textContent()==='Check failed','A failed check without an offer gets a quiet status badge');
- await page.locator('#board-info-toggle').click();ok((await page.locator('.update-about').textContent()).includes('could not check for updates'),'About does not claim current after failure');
+ // No prior newer offer: silent background check failure never nags on the canvas status bar,
+ // while Inspector's Tinka section reports it and explicit Check now recovers immediately.
+ await writeFile(updateContext_.statePath,JSON.stringify({...initial,checkedAt:tick-CHECK_INTERVAL-1,lastAttemptAt:tick-CHECK_INTERVAL-1,lastSuccessfulCheckAt:lastSuccess}));
+ await page.goto(base+'/boards/notes/');await page.locator('.workspace-card').first().waitFor();
+ await until(async()=>calls===5&&Boolean((await state()).checkError));
+ await new Promise(resolve=>setTimeout(resolve,120));
+ ok(await page.locator('.update-chip').count()===0,'A failed background check without an offer never shows Check failed on the canvas status bar');
+ await page.locator('#board-info-toggle').click();
+ await until(async()=>(await page.locator('.update-about').textContent()).includes('could not check for updates'));
+ ok((await page.locator('.update-about').textContent()).includes('could not check for updates'),'About does not claim current after failure');
  ok((await page.locator('.update-about .update-check-status').textContent()).includes('Last successful check:'),'About shows the successful date');
  await page.setViewportSize({width:390,height:844});await page.locator('.update-about').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(evidence,'board-check-failed-about-390.png')});
- await page.locator('#board-info-close').click();await page.locator('.update-chip').click();fail=false;
- await page.locator('.update-pop [data-update=check]').click();await page.locator('.update-chip[data-kind="review"]').waitFor();ok((await updates.view()).checkFailed===false,'An explicit Check now recovers immediately');
+ fail=false;
+ await page.locator('.update-about [data-update=check]').click();await page.locator('.update-chip[data-kind="review"]').waitFor();
+ await page.locator('#board-info-close').click();
+ ok((await updates.view()).checkFailed===false,'An explicit Check now recovers immediately');
  for(const width of [320,390,608]) {
   await page.setViewportSize({width,height:844});await page.locator('#viewport').focus();await page.keyboard.press('ControlOrMeta+a');
   await page.locator('#workspace-selection strong').getByText('2 selected',{exact:true}).waitFor();
@@ -96,4 +106,4 @@ try {
  ok(errors.length===0,errors.join('\n'));
  console.log(JSON.stringify({passed:true,checks,calls,evidence,errors}));
  await context.close();
-} finally {await browser?.close();if(server)await closeAppServer(server);await rm(root,{recursive:true,force:true});}
+} finally {await browser?.close();if(server)await closeAppServer(server);await rm(root,{recursive:true,force:true});if(ownEvidence)await rm(evidence,{recursive:true,force:true});}

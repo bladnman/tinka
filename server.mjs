@@ -155,13 +155,23 @@ export function createAppServer(config,{updates=createUpdateService(config)}={})
       if(pathname==='/api/health'&&method==='GET'){sendJson(res,200,{app:'board-room',version:VERSION,configPath:config.configPath,boardsRoot:config.boardsRoot,projectLabel:config.projectLabel,workspaceId:config.workspaceId,port:server.address().port,url:`http://127.0.0.1:${server.address().port}/`});return;}
       if(pathname==='/api/config'&&method==='GET'){sendJson(res,200,publicConfig(config));return;}
       if(pathname==='/api/tools'&&method==='GET'){sendJson(res,200,listTools());return;}
-      // This project's updates (lib/update-browser.mjs): a read-only state and two
-      // same-origin writes. An install starts `update now` detached and answers 202.
+      // This project's updates (lib/update-browser.mjs): a read-only state and
+      // same-origin writes. An install broadcasts updating over SSE and starts `update now` detached.
       if(pathname==='/api/update'&&method==='GET'){sendJson(res,200,await updates.view());return;}
-      if(pathname==='/api/update/install'||pathname==='/api/update/preference'){
+      if(pathname==='/api/update/install'||pathname==='/api/update/preference'||pathname==='/api/update/updating'){
         if(method!=='POST')throw new HttpError(405,'Method not allowed.');
         await checkWrite(req,server,config);const input=await requestJson(req);
-        if(pathname==='/api/update/install')sendJson(res,202,await updates.install(input));else sendJson(res,200,await updates.preference(input));return;
+        if(pathname==='/api/update/updating'){
+          if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['from','to','display'].includes(key))||['from','to','display'].some(key=>input[key]!==undefined&&(typeof input[key]!=='string'||input[key].length>64)))throw new HttpError(400,'Provide {from?,to?,display?}.');
+          push.updating({from:input.from||'',to:input.to||'',display:input.display||input.to||''});
+          sendJson(res,200,{ok:true});return;
+        }
+        if(pathname==='/api/update/install'){
+          const started=await updates.install(input);
+          if(started?.install)push.updating({from:started.install.from,to:started.install.to,display:started.install.display});
+          sendJson(res,202,started);return;
+        }
+        sendJson(res,200,await updates.preference(input));return;
       }
       if(pathname==='/api/tools/call'&&method==='POST'){
         await checkWrite(req,server,config);const input=await requestJson(req);
@@ -277,25 +287,34 @@ export function createAppServer(config,{updates=createUpdateService(config)}={})
   server.pushHub=push;server.inboxWaiter=inbox;server.once('close',()=>push.close());
   return server;
 }
-export async function listen(config,{port=config.port,persist=false,updates}={}){
+export const SAME_PORT_RETRIES=40;
+export const SAME_PORT_RETRY_MS=50;
+export async function listen(config,{port=config.port,persist=false,samePortRetries=SAME_PORT_RETRIES,samePortRetryMs=SAME_PORT_RETRY_MS,updates}={}){
   const automatic=persist&&config.portMode==='auto';
   const candidates=automatic?portCandidates(port):[port];
   for(const candidate of candidates){
-    const server=createAppServer(config,updates?{updates}:{});
-    try{
-      await new Promise((resolve,reject)=>{
-        const failed=error=>{server.off('listening',ready);reject(error);};
-        const ready=()=>{server.off('error',failed);resolve();};
-        server.once('error',failed);server.once('listening',ready);
-        server.listen(candidate,'127.0.0.1');
-      });
-      if(persist)await savePort(config,server.address().port);
-      if(candidate!==port)server.portChange={from:port,to:server.address().port};
-      return server;
-    }catch(error){
-      if(server.listening)await closeAppServer(server);
-      if(error.code!=='EADDRINUSE')throw error;
-      if(!automatic)throw new Error(`Port ${candidate} is already in use. This instance has a fixed port; choose another in its config. No other process was changed.`);
+    const maxAttempts=candidate===port?Math.max(1,1+samePortRetries):1;
+    for(let attempt=0;attempt<maxAttempts;attempt++){
+      const server=createAppServer(config,updates?{updates}:{});
+      try{
+        await new Promise((resolve,reject)=>{
+          const failed=error=>{server.off('listening',ready);reject(error);};
+          const ready=()=>{server.off('error',failed);resolve();};
+          server.once('error',failed);server.once('listening',ready);
+          server.listen(candidate,'127.0.0.1');
+        });
+        if(persist)await savePort(config,server.address().port);
+        if(candidate!==port)server.portChange={from:port,to:server.address().port};
+        return server;
+      }catch(error){
+        if(server.listening)await closeAppServer(server);
+        if(error.code!=='EADDRINUSE')throw error;
+        if(attempt+1<maxAttempts){
+          if(samePortRetryMs>0)await new Promise(resolve=>setTimeout(resolve,samePortRetryMs));
+          continue;
+        }
+        if(!automatic)throw new Error(`Port ${candidate} is already in use. This instance has a fixed port; choose another in its config. No other process was changed.`);
+      }
     }
   }
   throw new Error(`No free port after ${PORT_ATTEMPTS} attempts (saved port ${port}, then random ports in ${PORT_MIN}–${PORT_MAX}). No other process was changed. Retry start or choose another port in this project's config.`);

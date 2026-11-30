@@ -2,47 +2,52 @@
 // board's status line and Home's live line show a compatible update as quiet
 // text and a major one with the accent; the popover offers Update now, Later
 // and automatic installs; the major dialog starts on Later so Enter never
-// approves; installing pauses writes and ends in the existing Refresh without
-// reloading; a failed install shows its reason and Try again; a review case
-// offers only the agent request; the Inspector's Tinka section maps Ask first /
-// Automatic / Off to the update policy. The server's real routes and write
-// guards run; only the update source behind them is a test fixture, so nothing
-// is downloaded or installed. The OS clipboard is stubbed.
+// approves; SSE updating puts all open tabs into write-hold without
+// Reconnecting flicker; held document/iframe writes flush cleanly across a
+// same-port backend restart; the initiating tab auto-reloads preserving canvas
+// geometry while other open tabs show Tinka X.Y updated · Refresh; a failed
+// install shows its reason and Try again; a review case offers only the agent
+// request; the Inspector's Tinka section maps Ask first / Automatic / Off to
+// the update policy.
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {main} from '../cli.mjs';
 import {loadConfig, VERSION} from '../lib/config.mjs';
-import {applyOperation} from '../lib/workspace.mjs';
+import {applyOperation, getBoardSnapshot} from '../lib/workspace.mjs';
 import {HttpError} from '../lib/paths.mjs';
 import {listen, closeAppServer} from '../server.mjs';
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
 const root = await mkdtemp(path.join(os.tmpdir(), 'tinka-update-notice-'));
+const ownEvidence = !process.env.TINKA_EVIDENCE_DIR;
 const evidence = process.env.TINKA_EVIDENCE_DIR || await mkdtemp(path.join(os.tmpdir(), 'tinka-update-notice-evidence-')); await mkdir(evidence, {recursive: true});
-let server, browser, checks = 0; const errors = [];
+let server, browser, config, checks = 0; const errors = [];
 const ok = (value, message) => { assert.ok(value, message); checks++; };
 const eq = (a, b, message) => { assert.deepEqual(a, b, message); checks++; };
 const display = version => version.replace(/^(\d+\.\d+)\.0$/, '$1');
 const [major] = VERSION.split('.').map(Number);
-const COMPATIBLE = `${major}.1.0`, MAJOR = `${major + 1}.0.0`;
+const COMPATIBLE = `${major}.99.0`, MAJOR = `${major + 1}.0.0`;
 
 // The update source: what lib/update-browser.mjs would report, under test control.
 const S = {};
-function reset() { Object.assign(S, {version: VERSION, policy: 'notify', offer: null, kind: null, reason: null, snoozed: false, install: null, posts: []}); }
+function reset() {
+  Object.assign(S, {version: VERSION, policy: 'notify', offer: null, kind: null, reason: null, snoozed: false, install: null, posts: []});
+  if (config) config.version = VERSION;
+}
 function offer(version, kind = null, reason = null) { S.offer = version; S.kind = kind; S.reason = reason; S.snoozed = false; }
 const updates = {
   async view() {
     const latest = S.offer ? {version: S.offer, display: display(S.offer), major: S.offer === MAJOR, notes: `https://github.com/bladnman/tinka/releases/tag/v${S.offer}`} : null;
     const kind = latest && S.policy !== 'off' ? S.kind || (latest.major ? 'major' : S.policy === 'auto' ? 'deferred' : 'compatible') : null;
-    return {installed: true, version: S.version, display: display(S.version), project: 'Field Notes', pin: true, agentCommand: 'node tinka/app/cli.mjs update --config tinka/local/config.json', policy: S.policy, checkedAt: Date.now(), checkFailed: false, latest, notice: kind ? {kind, version: latest.version, display: latest.display, major: latest.major, reason: S.reason, snoozed: S.snoozed} : null, install: S.install};
+    return {installed: true, version: S.version, display: display(S.version), project: 'Field Notes', agentCommand: 'node tinka/app/cli.mjs update --config tinka/local/config.json', policy: S.policy, checkedAt: Date.now(), checkFailed: false, latest, notice: kind ? {kind, version: latest.version, display: latest.display, major: latest.major, reason: S.reason, snoozed: S.snoozed} : null, install: S.install};
   },
-  async install(input) {
+  async install(input = {}) {
     S.posts.push(['install', input]);
     if (S.policy === 'off') throw new HttpError(409, 'Updates are off for this project.');
-    if (input.version === MAJOR && input.consent !== 'major') throw new HttpError(400, 'A major update installs only with the user\'s yes.');
-    S.install = {state: 'running', from: VERSION, to: input.version, display: display(input.version), major: input.version === MAJOR, startedAt: Date.now()};
+    const target = S.offer || input.version || COMPATIBLE;
+    S.install = {state: 'running', from: S.version, to: target, display: display(target), major: target === MAJOR, startedAt: Date.now()};
     return {install: S.install};
   },
   async preference(input) {
@@ -52,11 +57,15 @@ const updates = {
     return updates.view();
   },
 };
-const finish = ({failed = null} = {}) => { S.install = {...S.install, state: failed ? 'failed' : 'updated', ...(failed ? {reason: failed} : {})}; if (!failed) { S.version = S.install.to; S.offer = null; } else S.kind = 'failed', S.reason = failed; };
+const finish = ({failed = null} = {}) => {
+  S.install = {...S.install, state: failed ? 'failed' : 'updated', ...(failed ? {reason: failed} : {})};
+  if (!failed) { S.version = S.install.to; if (config) config.version = S.install.to; S.offer = null; }
+  else { S.kind = 'failed'; S.reason = failed; }
+};
 
 try {
   reset();
-  const file = path.join(root, 'config.json'); await main(['init', '--config', file, '--boards', path.join(root, 'boards'), '--label', 'Field Notes']); const config = await loadConfig(file);
+  const file = path.join(root, 'config.json'); await main(['init', '--config', file, '--boards', path.join(root, 'boards'), '--label', 'Field Notes']); config = await loadConfig(file);
   const op = async (type, fields) => (await applyOperation(config, {type, ...fields})).result;
   const assets = path.join(config.boardsRoot, 'assets'); await mkdir(assets);
   const design = (title, hue) => `<!doctype html><meta charset="utf-8"><title>${title}</title><style>body{margin:0;font:18px system-ui;background:#f6f3ea;color:#2e3328}header{height:70px;background:${hue};opacity:.85}main{padding:28px}h1{font:600 34px Georgia,serif;margin:0 0 12px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:24px}.cards div{height:180px;border-radius:12px;background:${hue}33;box-shadow:inset 0 0 0 1px ${hue}55}</style><header></header><main><h1>${title}</h1><p>Monthly or yearly, with the saving spelled out.</p><div class="cards"><div></div><div></div><div></div></div></main>`;
@@ -90,7 +99,8 @@ try {
   ok(await pop.getByRole('button', {name: 'Update now'}).isVisible() && await pop.getByRole('button', {name: 'Later'}).isVisible(), 'Update now and Later');
   ok(await pop.getByLabel('Install compatible updates automatically').isVisible(), 'Automatic installs are offered');
   await pop.getByRole('button', {name: 'Copy a request for your agent'}).click();
-  ok((await page.evaluate(() => window.__copied)).includes('node tinka/app/cli.mjs update --config tinka/local/config.json now'), 'The agent request carries the command');
+  const copiedCompatible = await page.evaluate(() => window.__copied);
+  ok(copiedCompatible.includes('node tinka/app/cli.mjs update --config tinka/local/config.json now') && !copiedCompatible.includes('project.json'), 'The agent request carries the command and never mentions project.json');
   await shot(page, 'compatible-1440-light');
   await pop.getByLabel('Install compatible updates automatically').check();
   await page.waitForFunction(() => document.querySelector('.update-pop .update-status')?.textContent.includes('as Tinka starts'));
@@ -129,23 +139,123 @@ try {
   S.snoozed = false;
   await page.reload(); await chip(page).waitFor(); await chip(page).click(); await dialog.waitFor();
   await dialog.getByRole('button', {name: 'Copy the request'}).click();
-  ok((await page.evaluate(() => window.__copied)).includes(`I know ${display(MAJOR)} is a major update, and I agree to install it.`), 'The agent request carries the yes');
+  const copiedMajor = await page.evaluate(() => window.__copied);
+  ok(copiedMajor.includes(`I know ${display(MAJOR)} is a major update, and I agree to install it.`) && !copiedMajor.includes('project.json'), 'The agent request carries the yes and no project.json pin text');
+
+  // (3) Multi-tab SSE `updating` + held document/iframe writes across same-port server swap +
+  //     initiating-tab auto-reload (preserving canvas zoom/pan) vs background-tab passive Refresh.
+  const bgPage = await context.newPage();
+  bgPage.on('pageerror', error => errors.push(error.message));
+  await bgPage.goto(`${base}/boards/pricing/`);
+  await bgPage.locator('#live-status:not(:empty)').waitFor({state: 'attached'});
+  await bgPage.waitForTimeout(150);
+
+  // Create a local Markdown document on bgPage and keep its media.html iframe editor open before swap.
+  await bgPage.mouse.move(640, 380);
+  await bgPage.keyboard.press('d');
+  const docFrame = bgPage.frameLocator('.workspace-card.doc-editing iframe');
+  const docEditor = docFrame.locator('article.doc-editing');
+  await docEditor.locator('h1').waitFor({timeout: 15000});
+
+  // Set custom non-resting canvas zoom & pan on the initiating tab `page`, and mark both tabs prior to reload.
+  await page.evaluate(() => { window.__marker = 'before-reload'; window.__reconnectingSeen = false; });
+  await bgPage.evaluate(() => { window.__marker = 'before-reload'; window.__reconnectingSeen = false; });
+  for (const p of [page, bgPage]) {
+    await p.evaluate(() => {
+      const obs = new MutationObserver(() => {
+        if ((document.getElementById('live-status')?.textContent || '').includes('Reconnecting') && document.body.classList.contains('tinka-updating')) {
+          window.__reconnectingSeen = true;
+        }
+      });
+      obs.observe(document.getElementById('live-status'), {childList: true, subtree: true, characterData: true});
+    });
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state: 'detached'});
+  await page.locator('#zoom-plus').click();
+  await page.locator('#zoom-plus').click();
+  await page.mouse.move(500, 400);
+  await page.mouse.wheel(140, 90);
+  await page.waitForTimeout(80);
+  const readTransform = p => p.evaluate(() => { const m = new DOMMatrix(getComputedStyle(document.getElementById('world')).transform); return {zoom: m.a, x: m.e, y: m.f}; });
+  const viewBeforeReload = await readTransform(page);
+  ok(viewBeforeReload.zoom > 1.2, 'Initiating tab has custom zoomed/panned canvas geometry before update');
+
+  // Re-open major consent dialog on `page` and click Update!
+  await chip(page).click();
+  await dialog.waitFor();
   await dialog.getByRole('button', {name: `Update to ${display(MAJOR)}`}).click();
   await dialog.waitFor({state: 'detached'});
-  eq(S.posts.at(-1), ['install', {version: MAJOR, consent: 'major'}], 'Update sends the consent field');
+  eq(S.posts.at(-1), ['install', {version: MAJOR, consent: 'major'}], 'Update sends the install request');
 
-  // (3) Updating: writes wait, then the existing Refresh; nothing reloads itself.
+  // Both initiating tab AND background tab immediately enter busy/write-hold (bgPage via SSE `event: updating`).
   await page.locator('.update-chip[data-kind="busy"]').waitFor();
+  await bgPage.locator('.update-chip[data-kind="busy"]').waitFor();
   eq((await chip(page).textContent()).trim(), `Updating to ${display(MAJOR)}… changes wait`, 'The status line says changes wait');
+  eq((await chip(bgPage).textContent()).trim(), `Updating to ${display(MAJOR)}… changes wait`, 'Background tab also enters Updating via SSE');
   ok(await page.evaluate(() => document.body.classList.contains('tinka-updating') && getComputedStyle(document.querySelector('.chrome-add')).pointerEvents === 'none'), 'Adding pauses');
-  ok(await page.evaluate(async () => { const hold = await import('/app/update-hold.js'); let done = false; hold.writesReady().then(() => { done = true; }); await new Promise(resolve => setTimeout(resolve, 100)); return !done; }), 'Writes wait while Tinka restarts');
+  ok(await bgPage.evaluate(() => document.body.classList.contains('tinka-updating')), 'Background tab also pauses');
+
+  // Queue TWO writes while updating is active:
+  // (a) POST /api/documents via swapFetch on the initiating tab `page`
+  const pageDocWrite = page.evaluate(async () => {
+    const {swapFetch} = await import('/app/update-hold.js');
+    const cfg = await (await fetch('/api/config', {cache: 'no-store'})).json();
+    const ws = await (await fetch('/api/workspace?view=header', {cache: 'no-store'})).json();
+    const res = await swapFetch('/api/documents', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'x-tinka-workspace': cfg.workspaceId},
+      body: JSON.stringify({workspaceId: ws.workspaceId, targetBoardId: 'pricing', targetPosition: {x: 100, y: 820}, expectedRevision: ws.revision, operationId: crypto.randomUUID(), title: 'Queued On Initiating Tab', text: '# Queued On Initiating Tab\n\nFlushed before auto-reload.\n', width: 360, height: 460}),
+    }, {workspaceId: cfg.workspaceId});
+    window.__pageDocDone = res.ok;
+    return res.ok;
+  });
+  // (b) In-place Markdown iframe edit (`PUT /api/documents/:id`) inside `bgPage`'s media.html frame!
+  await docEditor.click();
+  await bgPage.keyboard.type('Swap Heading');
+  await bgPage.keyboard.press('Enter');
+  await bgPage.keyboard.type('Saved across backend swap!');
+  await bgPage.keyboard.press('Escape');
+
+  await page.waitForTimeout(120);
+  ok(await page.evaluate(() => window.__pageDocDone !== true), 'Initiating-tab POST /api/documents waits while Tinka updates');
   await shot(page, 'updating-1440-light');
+
+  // Perform a real server restart on the exact same port!
+  const savedPort = server.address().port;
+  await closeAppServer(server);
+  server = null;
   finish();
-  await page.locator('#live-refresh:not([hidden])').waitFor({timeout: 5000});
-  eq(await page.locator('#live-refresh').textContent(), `Tinka ${display(MAJOR)} is ready · Refresh`, 'Ready ends in the existing Refresh');
-  ok(await page.evaluate(() => window.__marker === 'same page' && !document.body.classList.contains('tinka-updating')), 'Nothing reloaded by itself; editing is back');
-  ok(await page.evaluate(async () => { const hold = await import('/app/update-hold.js'); let done = false; hold.writesReady().then(() => { done = true; }); await new Promise(resolve => setTimeout(resolve, 50)); return done; }), 'Held writes go out once Tinka answers');
-  await shot(page, 'ready-1440-light');
+  server = await listen(config, {port: savedPort, updates});
+
+  // Wait for held writes to flush, initiating `page` to auto-reload, and `bgPage` to show passive Refresh!
+  eq(await pageDocWrite, true, 'Held POST /api/documents flushed cleanly before initiating tab reloaded');
+  await page.waitForFunction(() => window.__marker === 'same page', null, {timeout: 10000});
+  await page.locator('#live-status:not(:empty)').waitFor({state: 'attached'});
+  await page.waitForTimeout(200);
+  const viewAfterReload = await readTransform(page);
+  ok(Math.abs(viewAfterReload.zoom - viewBeforeReload.zoom) < 1e-3 && Math.abs(viewAfterReload.x - viewBeforeReload.x) < 2 && Math.abs(viewAfterReload.y - viewBeforeReload.y) < 2, `Initiating tab preserved canvas zoom/pan across auto-reload (${JSON.stringify(viewBeforeReload)} -> ${JSON.stringify(viewAfterReload)})`);
+  ok(await page.locator('#live-refresh').isHidden(), 'Initiating tab is already running the new version after auto-reload (no redundant Refresh banner)');
+  eq(await page.evaluate(async () => (await (await fetch('/api/config', {cache: 'no-store'})).json()).version), MAJOR, 'Reloaded initiating tab sees new backend version');
+
+  // Background tab did NOT reload and shows passive "Tinka X.Y updated · Refresh"!
+  await bgPage.locator('#live-refresh:not([hidden])').waitFor({timeout: 10000});
+  eq(await bgPage.locator('#live-refresh').textContent(), `Tinka ${display(MAJOR)} updated · Refresh`, 'Background tab shows passive Tinka X.Y updated · Refresh');
+  ok(await bgPage.evaluate(() => window.__marker === 'before-reload' && !document.body.classList.contains('tinka-updating')), 'Background tab did NOT auto-reload and editing returned');
+  eq(await bgPage.evaluate(() => window.__reconnectingSeen), false, 'No Reconnecting flicker while tinka-updating was active');
+  await bgPage.locator('.workspace-card.doc-editing').waitFor({state: 'detached', timeout: 10000});
+
+  // Verify both Markdown documents (from page and bgPage's iframe) persisted 100% intact on disk!
+  const pricingAfter = await getBoardSnapshot(config, 'pricing');
+  const markdownBodies = [];
+  for (const item of Object.values(pricingAfter.items)) {
+    if (item.content?.kind === 'markdown' && item.content.resource?.rootId === 'imports') {
+      markdownBodies.push(await readFile(path.join(config.boardsRoot, 'imports', item.content.resource.path), 'utf8'));
+    }
+  }
+  ok(markdownBodies.some(text => text.includes('Flushed before auto-reload.')), 'POST /api/documents saved intact across swap');
+  ok(markdownBodies.some(text => text.includes('Saved across backend swap!')), 'Iframe PUT /api/documents/:id saved intact across swap');
+  await shot(bgPage, 'ready-1440-light');
   await context.close();
 
   // (4) Failed: the reason and Try again (with the yes already given), plus the agent details.
@@ -181,19 +291,29 @@ try {
   ok((await page.locator('.update-about').textContent()).includes('updates are off'), 'The Inspector says updates are off');
   await context.close();
 
-  // (6) Home's live line, and the major dialog there.
+  // (6) Home's live line: initiating Home tab auto-reloads while a second Home tab shows passive Refresh.
   reset(); offer(MAJOR);
   ({context, page} = await open(1440, 'light', `${base}/`));
+  const bgHome = await context.newPage();
+  bgHome.on('pageerror', error => errors.push(error.message));
+  await bgHome.goto(`${base}/`);
+  await bgHome.locator('#connection').waitFor({state: 'attached'});
+  await page.evaluate(() => { window.__marker = 'before-home-reload'; });
+  await bgHome.evaluate(() => { window.__marker = 'before-home-reload'; });
   await chip(page).waitFor();
-  ok(await chip(page).evaluate(b => b.closest('.masthead .live') !== null), "Home shows it on the live line");
+  ok(await chip(page).evaluate(b => b.closest('.masthead .live') !== null), 'Home shows it on the live line');
   await chip(page).click(); await page.locator('dialog.update-dialog[open]').waitFor();
   eq(await page.evaluate(() => document.activeElement?.dataset.update), 'later', 'Home: focus starts on Later');
   await shot(page, 'home-major-consent-1440-light');
   await page.locator('dialog.update-dialog').getByRole('button', {name: `Update to ${display(MAJOR)}`}).click();
   await page.locator('.masthead .live .update-chip[data-kind="busy"]').waitFor();
-  finish(); await page.locator('.masthead .live .update-refresh').waitFor({timeout: 5000});
-  eq(await page.locator('.update-refresh').textContent(), `Tinka ${display(MAJOR)} is ready · Refresh`, 'Home: ready · Refresh');
-  await shot(page, 'home-ready-1440-light');
+  await bgHome.locator('.masthead .live .update-chip[data-kind="busy"]').waitFor();
+  finish();
+  await page.waitForFunction(() => window.__marker === 'same page', null, {timeout: 10000});
+  await bgHome.locator('.masthead .live .update-refresh').waitFor({timeout: 10000});
+  eq(await bgHome.locator('.update-refresh').textContent(), `Tinka ${display(MAJOR)} updated · Refresh`, 'Background Home tab: Tinka X.Y updated · Refresh');
+  ok(await bgHome.evaluate(() => window.__marker === 'before-home-reload'), 'Background Home tab did not reload automatically');
+  await shot(bgHome, 'home-ready-1440-light');
   await context.close();
 
   // (7) Every state at 1440 and 390, light and dark.
@@ -230,4 +350,5 @@ try {
   console.log(`Update notice browser checks passed (${checks} checks). Screenshots: ${evidence}`);
 } finally {
   await browser?.close(); if (server) await closeAppServer(server); await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
+  if (ownEvidence) await rm(evidence, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
 }

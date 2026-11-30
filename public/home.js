@@ -1,3 +1,4 @@
+import {setPageVersion, waitForWritesIdle} from './update-hold.js';
 import {ProjectNavigator} from './navigator.js';
 import {mountAppearance} from './appearance.js';
 mountAppearance(document.querySelector('.masthead-tools'), { control: 'select' });
@@ -31,7 +32,7 @@ function renderBoards(boards){
  $('shelf-status').textContent=`${boards.length} ${boards.length===1?'board':'boards'} · Updates appear automatically`;
 }
 function rerender(){if(graphHome?.active)graphHome.render();else if(lastRevision!==null)renderBoards(lastBoards);}
-async function refresh(){try{const response=await fetch('/api/boards',{cache:'no-store'});if(!response.ok)throw new Error('The board folder is unavailable.');const data=await response.json();if(shellRevision&&data.shellRevision&&shellRevision!==data.shellRevision)reloadPending=true;shellRevision=data.shellRevision||shellRevision;if(reloadPending&&!document.querySelector('dialog[open]')){location.reload();return;}const fingerprint=data.revision||JSON.stringify(data.boards);if(lastRevision!==fingerprint){renderBoards(data.boards||[]);lastRevision=fingerprint;}$('error').hidden=!data.errors?.length;if(data.errors?.length)$('error').textContent='Some boards could not be read. Your agent can check their board files.';$('connection').textContent='Live on this Mac';document.querySelector('.live').classList.remove('offline');}catch(error){$('connection').textContent='Reconnecting';document.querySelector('.live').classList.add('offline');if(lastRevision===null){$('error').textContent='Could not load your boards. Check that the local server is running.';$('error').hidden=false;}}}
+async function refresh(){try{const response=await fetch('/api/boards',{cache:'no-store'});if(!response.ok)throw new Error('The board folder is unavailable.');const data=await response.json();if(shellRevision&&data.shellRevision&&shellRevision!==data.shellRevision)reloadPending=true;shellRevision=data.shellRevision||shellRevision;if(reloadPending&&!document.querySelector('dialog[open]')&&!document.body.classList.contains('tinka-updating')){location.reload();return;}const fingerprint=data.revision||JSON.stringify(data.boards);if(lastRevision!==fingerprint){renderBoards(data.boards||[]);lastRevision=fingerprint;}$('error').hidden=!data.errors?.length;if(data.errors?.length)$('error').textContent='Some boards could not be read. Your agent can check their board files.';$('connection').textContent='Live on this Mac';document.querySelector('.live').classList.remove('offline');}catch(error){if(!document.body.classList.contains('tinka-updating')){$('connection').textContent='Reconnecting';document.querySelector('.live').classList.add('offline');if(lastRevision===null){$('error').textContent='Could not load your boards. Check that the local server is running.';$('error').hidden=false;}}}}
 function updatePrompt(){
  const name=$('board-name').value.trim()||'Untitled exploration';const brief=$('board-brief').value.trim()||'Help me explore this idea. Propose a few distinct directions, then build working experiments I can compare.';
  $('agent-prompt').value=`Create a new Tinka board named “${name}” in my existing local workspace. No skill is required.\n\nProject: ${config.projectLabel}\nURL: ${config.url}\nApp: ${config.appPath||"(read project instructions or appPath in the config’s adjacent .pid.json)"}\nAgent instructions: ${config.agentGuidePath||"(read docs/AGENT.md if present, otherwise README, in that app)"}\nProtocol: ${config.protocolPath||"(read docs/PROTOCOL.md in that app)"}\nConfiguration: ${config.configPath||'(use this workspace’s external config)'}\nBoards folder: ${config.boardsRoot||'(use the configured boards folder)'}\n\n${brief}\n\nRead the supplied agent instructions and protocol paths, plus the project’s TINKA.md if present. Register the experiment slots first so I can see the work taking shape. Keep each experiment portable: no dependency on the board app, its own run instructions, and a handoff explaining what is real, simulated, and ready to carry into the target product. Create only the requested board and experiments. Do not add a reference board, workspace guide or starter experiment unless I explicitly request one. Make the important work visible on the board at a useful size. For a nested round, choose representative work and show it on the parent where useful, following the installed agent guide and protocol. Use honest previews and retain prior work. Preserve existing boards and notes.`;
@@ -79,7 +80,7 @@ find.addEventListener('input',()=>{homeView.query=find.value;rerender();});
 find.addEventListener('keydown',e=>{if(e.key!=='Escape')return;e.preventDefault();if(find.value){find.value='';homeView.query='';rerender();}else find.blur();});
 const typing=el=>el?.closest?.('input,textarea,select,[contenteditable=""],[contenteditable="true"]');
 document.addEventListener('keydown',e=>{if(e.key!=='/'||e.metaKey||e.ctrlKey||e.altKey||e.defaultPrevented||typing(e.target)||document.querySelector('dialog[open]'))return;e.preventDefault();find.focus();find.select();});
-try{const r=await fetch('/api/config');if(r.ok){config=await r.json();$('workspace-name').textContent=`Tinka / ${config.projectLabel}`;document.title=`Tinka / ${config.projectLabel}`;$('project-label').textContent=config.projectLabel;
+try{const r=await fetch('/api/config');if(r.ok){config=await r.json();setPageVersion(config.version);$('workspace-name').textContent=`Tinka / ${config.projectLabel}`;document.title=`Tinka / ${config.projectLabel}`;$('project-label').textContent=config.projectLabel;
  const location=config.projectRoot||config.boardsRoot;
  if(location){$('project-location-label').textContent=config.projectRoot?'Project root':'Boards folder';$('project-location-path').textContent=location;$('project-location').hidden=false;}
  if(!config.projectRoot&&config.configPath){$('project-config-location').textContent=`Configuration: ${config.configPath}`;$('project-config-location').hidden=false;}
@@ -89,4 +90,12 @@ if(config.workspaceId)new ProjectNavigator(config).mount(document.querySelector(
 installDateTooltip();startLiveDates(document);
 try{graphHome=new WorkspaceHome(config);if(!await graphHome.init())await refresh();}catch{await refresh();}finally{finishHomeSetup();}
 
-if(!graphHome?.active)watchChanges(config,{onChange:()=>{homeDirty=true;return drainHome();},onConnection:connected=>{$('connection').textContent=connected?'Live on this Mac':'Reconnecting';document.querySelector('.live').classList.toggle('offline',!connected);}});
+window.__tinkaAutoReload=async()=>{
+ await waitForWritesIdle(5000);
+ const deadline=Date.now()+5000;
+ while(Date.now()<deadline&&(graphHome?.client?.pendingWrites||graphHome?.canvas?.busy))await new Promise(resolve=>setTimeout(resolve,30));
+ if(document.querySelector('dialog[open]')||graphHome?.canvas?.drag||graphHome?.marquee?.active)return false;
+ location.reload();
+ return true;
+};
+if(!graphHome?.active)watchChanges(config,{onChange:()=>{homeDirty=true;return drainHome();},onConnection:connected=>{if(!connected&&document.body.classList.contains('tinka-updating'))return;$('connection').textContent=connected?'Live on this Mac':'Reconnecting';document.querySelector('.live').classList.toggle('offline',!connected);}});

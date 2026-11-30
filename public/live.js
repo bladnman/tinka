@@ -10,6 +10,7 @@ export function watchChanges(config,{boardId,onSnapshot,onChange,onConnection=()
     stream.addEventListener('change',receive(onChange));
     // Agent presence (inbox --watch) goes to whoever shows it, such as Send to agent.
     stream.addEventListener('presence',event=>{try{window.dispatchEvent(new CustomEvent('tinka:presence',{detail:JSON.parse(event.data)}));}catch{}});
+    stream.addEventListener('updating',event=>{try{const detail=JSON.parse(event.data);if(detail.runtimeId===config.workspaceId)window.dispatchEvent(new CustomEvent('tinka:updating',{detail}));}catch{}});
     stream.addEventListener('unavailable',()=>onConnection(false));
     stream.addEventListener('identity',()=>{stream.close();onConnection(false);onIdentity();});
     stream.onerror=()=>onConnection(false);

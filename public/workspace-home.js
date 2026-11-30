@@ -140,7 +140,7 @@ export class WorkspaceHome {
     this.selectionGestures();
     this.render();
     this.liveDirty=false;
-    this.stopLive=watchChanges(this.config,{onChange:()=>{this.liveDirty=true;return this.drainLive();},onConnection:connected=>{document.getElementById("connection").textContent=connected?"Live on this Mac":"Reconnecting";}});
+    this.stopLive=watchChanges(this.config,{onChange:()=>{this.liveDirty=true;return this.drainLive();},onConnection:connected=>{if(!connected&&document.body.classList.contains("tinka-updating"))return;document.getElementById("connection").textContent=connected?"Live on this Mac":"Reconnecting";document.querySelector(".live")?.classList.toggle("offline",!connected);}});
     document.addEventListener("focusout",()=>queueMicrotask(()=>this.drainLive()));
     document.addEventListener("close",()=>this.drainLive(),true);
     return true;
@@ -159,7 +159,7 @@ export class WorkspaceHome {
     if(!this.liveDirty||this.liveRunning||this.canvas?.busy||this.canvas?.drag||this.canvas?.menu||this.client.pendingWrites||document.querySelector("dialog[open]"))return;
     this.liveRunning=true;
     try{while(this.liveDirty&&!this.canvas?.menu&&!this.canvas?.drag&&!document.querySelector("dialog[open]")){this.liveDirty=false;await this.refresh();}}
-    catch{this.liveDirty=true;document.getElementById("connection").textContent="Reconnecting";}
+    catch{this.liveDirty=true;if(!document.body.classList.contains("tinka-updating"))document.getElementById("connection").textContent="Reconnecting";}
     finally{this.liveRunning=false;}
   }
   render() {

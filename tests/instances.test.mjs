@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {main} from '../cli.mjs';
 import {loadConfig,PORT_ATTEMPTS,PORT_MIN,PORT_MAX,portCandidates,verifiedURL} from '../lib/config.mjs';
-import {listen} from '../server.mjs';
+import {listen,closeAppServer,SAME_PORT_RETRIES} from '../server.mjs';
 import {callTool} from '../lib/tools.mjs';
 import {withLinks} from '../lib/links.mjs';
 import {readRuntime,stopManaged} from '../lib/runtime.mjs';
@@ -113,18 +113,36 @@ test('simultaneous starts of the same config produce one owner and one saved URL
   assert.equal(await readRuntime(await loadConfig(config)),null);
 });
 
-test('automatic selection handles a bind race on every candidate and is bounded',async t=>{
+test('automatic selection retries the saved port across transient teardown before bounded random fallback',async t=>{
   const {root}=await fixture(t);
   const base=43821,config=await init(root,'Bounded',base),attempted=[];
-  // Inject EADDRINUSE at the real bind boundary, as when another process binds
-  // between candidate choice and listen. No machine's listeners are disturbed.
+  // Inject EADDRINUSE at the real bind boundary: listen retries the saved port
+  // SAME_PORT_RETRIES times before trying the remaining PORT_ATTEMPTS - 1 random ports.
   const mocked=t.mock.method(http.Server.prototype,'listen',function(port){attempted.push(port);queueMicrotask(()=>this.emit('error',Object.assign(new Error('bind race'),{code:'EADDRINUSE'})));return this;});
-  await assert.rejects(listen(await loadConfig(config),{persist:true}),/No free port after 20 attempts/);
+  await assert.rejects(listen(await loadConfig(config),{persist:true,samePortRetryMs:0}),/No free port after 20 attempts/);
   mocked.mock.restore();
-  assert.equal(attempted.length,PORT_ATTEMPTS);assert.equal(new Set(attempted).size,PORT_ATTEMPTS);assert.equal(attempted[0],base);
-  assert(attempted.slice(1).every(port=>port>=PORT_MIN&&port<=PORT_MAX));
+  assert.equal(attempted.length,PORT_ATTEMPTS+SAME_PORT_RETRIES);
+  assert.equal(new Set(attempted).size,PORT_ATTEMPTS);
+  assert(attempted.slice(0,SAME_PORT_RETRIES+1).every(port=>port===base));
+  assert(attempted.slice(SAME_PORT_RETRIES+1).every(port=>port>=PORT_MIN&&port<=PORT_MAX));
   assert.equal((await read(config)).port,base);
   assert.equal(await readRuntime(await loadConfig(config)),null);
+
+  // When the saved port frees up within the 2s retry window (as during an in-place swap),
+  // automatic mode rebinds the exact saved port without hopping to a random port.
+  const transientHolder=net.createServer();
+  await new Promise(resolve=>transientHolder.listen(0,'127.0.0.1',resolve));
+  const savedPort=transientHolder.address().port;
+  const swapConfig=await init(root,'TransientSwap',savedPort);
+  setTimeout(()=>transientHolder.close(),120);
+  const rebound=await listen(await loadConfig(swapConfig),{persist:true});
+  try{
+    assert.equal(rebound.address().port,savedPort);
+    assert.equal(rebound.portChange,undefined);
+    assert.equal((await read(swapConfig)).port,savedPort);
+  }finally{
+    await closeAppServer(rebound);
+  }
 });
 
 test('new manual and portable configs randomize across the requested range and remember their chosen port',async t=>{

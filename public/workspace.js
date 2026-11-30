@@ -1,4 +1,4 @@
-import {writesReady} from './update-hold.js';
+import {swapFetch} from './update-hold.js';
 import {structuralBaseline} from './structural-guard.js';
 import {bindForm,restoreFocus,commitShortcutLabel} from './interaction.js';
 // Small shared primitives for graph workspaces; the legacy board stays independent.
@@ -82,11 +82,10 @@ export class WorkspaceClient {
     this.pendingWrites++;
     this.onState?.();
     const pending = this.queue.catch(()=>{}).then(async()=>{
-      await writesReady();
       const body = new FormData();
       body.append("metadata",JSON.stringify({...metadata,...guarded,operationId}));
       for (const file of files) body.append("files",file,file.name || "Pasted image");
-      const response = await fetch("/api/imports",{method:"POST",headers:{"x-tinka-workspace":this.config.workspaceId},body,signal});
+      const response = await swapFetch("/api/imports",{method:"POST",headers:{"x-tinka-workspace":this.config.workspaceId},body,signal},{workspaceId:this.config.workspaceId});
       const data = await response.json();
       if (!response.ok) {
         const error = new Error(data.error || `Import failed (${response.status}).`);
@@ -108,15 +107,14 @@ export class WorkspaceClient {
     const pending = this.queue
       .catch(() => {})
       .then(async () => {
-        await writesReady();
         const appendOnly=expectedRevision===undefined&&['addComment','replyComment','addHighlight'].includes(type);
         let d;
         for(let attempt=0;attempt<2;attempt++) {
-          const r = await fetch("/api/operations", {
+          const r = await swapFetch("/api/operations", {
             method: "POST",
             headers: {"Content-Type":"application/json","x-tinka-workspace":this.config.workspaceId},
             body: JSON.stringify({type,...data,...(type === 'guarded' ? {} : {expectedRevision:expectedRevision??this.revision}),operationId}),
-          });
+          }, {workspaceId:this.config.workspaceId});
           d = await r.json();
           if(r.ok)break;
           const revisionOnly=r.status===409&&d.code==='WORKSPACE_REVISION_CHANGED'&&Number.isSafeInteger(d.revision)&&d.revision>=0;

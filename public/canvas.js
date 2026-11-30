@@ -1,4 +1,4 @@
-import {writesReady} from './update-hold.js';
+import {swapFetch, setPageVersion, waitForWritesIdle} from './update-hold.js';
 import {TileNotes, positionTilePopover, bindTileMenu} from './tile-ui.js';
 import {ProjectNavigator} from './navigator.js';
 import {mountAppearance} from './appearance.js';
@@ -152,6 +152,7 @@ async function loadAppTitle() {
   const config = await response.json();
   if (!config.workspaceId || !config.projectLabel) throw new Error('Workspace identity unavailable.');
   appConfig = config;
+  setPageVersion(config.version);
   projectNavigator ||= new ProjectNavigator(config,{boardId,beforeNavigate:async()=>{if(graph){if(await graph.saveReview([], {})===false)throw Error('Save or retry your feedback before leaving.');}else await flushNoteEdits();saveNavigatorView();},reveal:id=>graph?.revealPlacement(id),outline:()=>graph?.outline?.()||[],selection:()=>[...(graph?.selection||[])]}).mount(document.querySelector('#canvas-header .brand'));
   workspaceId = config.workspaceId;
   appTitle = `Tinka / ${config.projectLabel}`;
@@ -1470,8 +1471,7 @@ async function flushNoteEdits(){
 }
 function persistLegacyNotes(revision,body,onSaved=()=>{}){
   const attempt=saveQueue.catch(()=>{}).then(async()=>{
-    await writesReady();
-    try{const payload=typeof body==='function'?body():body;const response=await fetch(`${boardApi}/notes`,{method:'PUT',headers:{'Content-Type':'application/json','X-Tinka-Workspace':workspaceId},body:payload});if(!response.ok)throw new Error('Notes not saved. Retry when the service is ready.');legacyCommittedNotes=JSON.parse(payload);legacyCommitSequence++;onSaved();if(revision===saveSequence)setSaveStatus('Notes saved on this Mac','saved');}
+    try{const payload=typeof body==='function'?body():body;const response=await swapFetch(`${boardApi}/notes`,{method:'PUT',headers:{'Content-Type':'application/json','X-Tinka-Workspace':workspaceId},body:payload},{workspaceId});if(!response.ok)throw new Error('Notes not saved. Retry when the service is ready.');legacyCommittedNotes=JSON.parse(payload);legacyCommitSequence++;onSaved();if(revision===saveSequence)setSaveStatus('Notes saved on this Mac','saved');}
     catch(error){if(revision===saveSequence)setSaveStatus('Saved in this browser · retry or export notes','local');throw error;}
   });saveQueue=attempt.catch(()=>{});return attempt;
 }
@@ -1678,10 +1678,28 @@ async function reloadCanvas() {
   try { sessionStorage.setItem(viewKey, JSON.stringify({ zoom, x: view.x, y: view.y, resting, round: rounds[currentRound]?.id })); } catch {}
   if (graph) { clearTimeout(saveTimer); await graph.saveReview(active&&!all.includes(active)?[...all,active]:all,notes); }
   if (saveSequence && !graph) {
-    try { await saveQueue; await fetch(`${boardApi}/notes`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Tinka-Workspace': workspaceId }, body: JSON.stringify(notes) }); } catch {}
+    try { await saveQueue; await swapFetch(`${boardApi}/notes`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Tinka-Workspace': workspaceId }, body: JSON.stringify(notes) }, { workspaceId }); } catch {}
   }
   location.reload();
 }
+
+window.__tinkaAutoReload = async () => {
+  await waitForWritesIdle(5000);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && (graph?.client?.pendingWrites || graph?.saving || graph?.moveCommitting || graph?.decorationCommitting || graph?.documentEditing?.state === 'saving')) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  let readerEditing = false;
+  try {
+    const readerDoc = $('active-reader')?.contentDocument;
+    readerEditing = readerDoc?.documentElement?.dataset?.documentEditing !== undefined || Boolean(readerDoc?.querySelector('.doc-editing-conflict:not([hidden])'));
+  } catch {}
+  if (readerEditing || graph?.pointerGesture || graph?.decorationGesture || graph?.whiteboard?.editing || graph?.documentEditing || document.querySelector('dialog.workspace-dialog[open], dialog.update-dialog[open], .doc-editing-conflict:not([hidden])')) {
+    return false;
+  }
+  await reloadCanvas();
+  return true;
+};
 
 function scheduleShellReload() {
   $('live-refresh').hidden = false;
@@ -2414,7 +2432,7 @@ async function openBoardView() {
     onSnapshot: applyBoardSnapshot,
     onManifestChange: refreshManifest,
     onShellChange: scheduleShellReload,
-    onConnection: connected => { const label = $('live-status'); label.dataset.connection = connected ? 'live' : 'offline'; if (!connected) label.textContent = 'Reconnecting to this Mac…'; else if (liveSnapshot && label.textContent.startsWith('Reconnecting')) applyBoardSnapshot(liveSnapshot); },
+    onConnection: connected => { const label = $('live-status'); if (!connected && document.body.classList.contains('tinka-updating')) return; label.dataset.connection = connected ? 'live' : 'offline'; if (!connected) label.textContent = 'Reconnecting to this Mac…'; else if (liveSnapshot && (label.textContent.startsWith('Reconnecting') || !label.textContent)) applyBoardSnapshot(liveSnapshot); },
   });
 }
 

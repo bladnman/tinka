@@ -1,33 +1,38 @@
 ---
 name: tinka
-description: Show visual work on this project's Tinka boards. Use when creating or showing designs, mockups, images, illustrations, diagrams, prototypes, visual comparisons or screenshots in a project that has Tinka (a TINKA.md or tinka/project.json), and whenever the user mentions Tinka. Tinka also works without this optional skill.
+description: Install or update Tinka in a project, and use a project's Tinka boards when TINKA.md or tinka/project.json is present. Trigger whenever the user asks to install, set up, restore or update Tinka, mentions Tinka or board comments, or wants explorations, alternatives to compare, designs, mockups, prototypes, diagrams or review rounds shown on a project's Tinka boards.
 ---
 
 # Tinka
 
-In a project with Tinka, visual work for the user goes on a board, where it can
-be found again: add it there and give the user the board link, as well as showing
-it the way you otherwise would, such as sending the same image or file in the
-conversation. Board links open only on this computer.
+Tinka is never version-pinned. It checks once a day for new releases, surfaces available updates in the UI, and updates straight to the latest release when asked while swapping the running backend cleanly on the same port.
 
-Always give the user the Tinka link to exactly what you added or changed (the
-`link` in each tool result), not just the board; it lets them review and decide
-fast. When the user may be away from this computer (on a phone, say) or just
-needs to see the work, consider also sending a picture of it with that link
-(`item shot` or `board overview`, described in the app's agent guide).
+## Using Tinka in a project (`TINKA.md` or `tinka/project.json`)
 
-Read the project's `AGENTS.md` and `TINKA.md` to locate its boards and
-installation. Follow the selected app's `docs/AGENT.md` (or its README on older
-installs) and `docs/PROTOCOL.md`, plus the board's own instructions. Those files carry the guidance for that installed version.
+Read the project's `AGENTS.md` and `TINKA.md` first, then follow the installed app's `tinka/app/docs/AGENT.md` and `tinka/app/docs/PROTOCOL.md`, plus any board `AGENTS.md`.
 
-When the user mentions comments, notes or feedback on the boards, run the inbox
-(`node tinka/app/cli.mjs inbox --config tinka/local/config.json`; see `TINKA.md`).
+In a project with Tinka, boards are the expected place for explorations, alternatives to compare, designs, mockups, prototypes, diagrams, review rounds, and visual work worth finding again: put the work on a board and give the user the direct Tinka `link` from each changing tool result (not just Home or the board), in addition to showing it the usual way in the conversation. Board links open only on this computer (`127.0.0.1`), so when the user may be away (such as on a phone) or wants to see it immediately, also send a picture with the link (`item shot` or `board overview`; see `docs/AGENT.md`). Tinka assists your workflow and never overrides what the user asks for.
 
-If the app is missing, follow the project's checked-in `tinka/setup.mjs` and
-`tinka/project.json` to restore its pinned release. Existing installations may
-use other paths; an optional `~/.config/tinka/workspaces.json` has legacy
-`{projectRoot, appPath, configPath}` pointers. Match the project explicitly.
+Whenever opening or returning to boards, run `node tinka/app/cli.mjs start --config tinka/local/config.json` even if a saved URL answers, verify `/api/health` matches this project's canonical config path, boards root, and project label, and share the actual URL printed by `start`.
 
-If no setup exists, use https://github.com/bladnman/tinka for installation.
-Preserve existing boards, earlier rounds, stable IDs and notes. Keep durable
-project content outside the replaceable app. No skill is required by Tinka.
+When the user mentions comments, notes, or feedback on the boards, run `node tinka/app/cli.mjs inbox --config tinka/local/config.json`.
+
+## Updating Tinka (including projects still on `<= 1.11`)
+
+Never treat `tinka/project.json`, `tinka/setup.mjs`, or `TINKA.md` as a version pin, and never answer an update request by keeping an older installed version.
+
+- **Standard CLI / agent update:** Run `node tinka/app/cli.mjs update --config tinka/local/config.json now` (on `1.12+`, bare `update` also installs latest). Including `now` upgrades `<= 1.11` projects straight to the latest release in one step even if the project still has a legacy `tinka/setup.mjs` or a `"version"` field in `tinka/project.json`. The update swaps the running backend cleanly on the same port and automatically refreshes `tinka/setup.mjs`, `AGENTS.md` markers, and the Tinka-managed section of `TINKA.md` while stripping any legacy `version` key from `tinka/project.json`.
+- **Restoring or updating when `tinka/app` is missing:** On a `1.12+` checkout, run `node tinka/setup.mjs` to install the latest online release and recreate `tinka/local/config.json`. If an older checkout's `tinka/setup.mjs` predates `1.12` (or if no `setup.mjs` exists), download `tinka-install.mjs` from `https://github.com/bladnman/tinka/releases/latest` and run `node /absolute/tinka-install.mjs --project /absolute/project`.
+
+Existing installations may use `.tinka/app`, a custom `--config` path, or legacy `{projectRoot, appPath, configPath}` entries in `~/.config/tinka/workspaces.json`; match this project explicitly.
+
+## Installing Tinka in a new project
+
+Download `tinka-install.mjs` from `https://github.com/bladnman/tinka/releases/latest` (see `https://tinka.metal-sole.com/install.md`), then run:
+
+```sh
+node /absolute/tinka-install.mjs --project /absolute/project
+node /absolute/project/tinka/app/cli.mjs start --config /absolute/project/tinka/local/config.json
+```
+
+Preserve existing boards, earlier rounds, stable IDs, and notes, and keep all project files outside the replaceable `tinka/app` directory.

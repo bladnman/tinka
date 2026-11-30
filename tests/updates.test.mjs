@@ -5,19 +5,20 @@ import {mkdtemp, realpath, mkdir, readFile, writeFile, rm, cp} from 'node:fs/pro
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
-import {execFile} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {buildRelease} from '../scripts/package.mjs';
 import {installArchive, main as installMain, installationPristine, compatibilityError, withAppLock, operationLockPath, MAJOR_UPDATE_CONSENT} from '../scripts/install.mjs';
 import {checkForUpdates, CHECK_INTERVAL, updateContext, loadUpdateState, updateCommand, publishedLatest} from '../lib/updates.mjs';
+import {stopManaged, readRuntime} from '../lib/runtime.mjs';
+import {loadConfig} from '../lib/config.mjs';
 const exec = promisify(execFile);
 const json = file => readFile(file, 'utf8').then(JSON.parse);
 const node = process.execPath;
 let root, release, archive, embedded, candidateVersion, priorVersion, shipped;
 const sourceFiles = ['README.md','LICENSE','AGENTS.md','IMPLEMENTATION_CONTRACT.md','package.json','cli.mjs','server.mjs','public','lib','docs','examples','scripts','skill'];
-// Package this source under another version, declaring the given starting versions.
 async function variant(name, version, fromVersions) {
   const source = path.join(root, `${name}-source`);
   await mkdir(source);
@@ -31,8 +32,6 @@ async function variant(name, version, fromVersions) {
 before(async () => {
   root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'tinka-updates-')));
   shipped = await json(new URL('../lib/update-compatibility.json', import.meta.url));
-  // Updates run from this release to a same-major next patch built from the same
-  // source, so the ordinary path stays tested at any version, including X.0.0.
   priorVersion = (await buildRelease({outDir: path.join(root, 'release')})).version;
   const [major, minor, patch] = priorVersion.split('.').map(Number);
   ({release, embedded, archive} = await variant('next', `${major}.${minor}.${patch + 1}`, [priorVersion]));
@@ -48,14 +47,12 @@ async function fixture(t, portable = true) {
   const configPath = path.join(project, portable ? 'tinka/local/config.json' : 'settings/a.json');
   const config = {...await json(configPath), configPath, workspaceRoot: path.join(portable ? path.join(project, 'design/boards') : path.join(project, 'boards'), '.tinka'), version: priorVersion};
   const context = await updateContext(config, app);
-  // A deterministic prior-version fixture, with a valid per-file receipt.
   const packagePath = path.join(app, 'package.json');
   await writeFile(packagePath, JSON.stringify({...await json(packagePath), version: priorVersion}));
   const receiptPath = path.join(app, 'INSTALLATION.json');
   const receipt = await json(receiptPath); receipt.version = priorVersion;
   receipt.files['package.json'] = createHash('sha256').update(await readFile(packagePath)).digest('hex');
   await writeFile(receiptPath, JSON.stringify(receipt));
-  if (context.pinPath) await writeFile(context.pinPath, JSON.stringify({...await json(context.pinPath), version: priorVersion}));
   t.after(async () => {
     await exec(node, [path.join(app, 'cli.mjs'), 'stop', '--config', configPath]).catch(() => {});
     await rm(project, {recursive: true, force: true});
@@ -66,7 +63,7 @@ const latest = () => ({version: candidateVersion, compatibility: {...embedded, a
 const source = async () => ({...archive, compatibility: embedded});
 async function policy(f, value) { await updateCommand(f.config, 'policy', value, {context: f.context}); }
 
-test('throttled attempts include failures; reminders occur once per release with explicit snooze', async t => {
+test('throttled attempts include failures over rolling 24h; reminders occur once per release with explicit snooze', async t => {
   const f = await fixture(t); let calls = 0;
   const fetchLatest = async () => {calls++; return latest();};
   const check = now => checkForUpdates(f.config, {context: f.context, now, fetchLatest});
@@ -81,8 +78,12 @@ test('throttled attempts include failures; reminders occur once per release with
   await check(state.snoozeUntil + CHECK_INTERVAL * 2); assert.equal(calls, 3);
   await policy(f, 'notify');
   let failures = 0;
-  const failing = () => checkForUpdates(f.config, {context: f.context, now: state.snoozeUntil + CHECK_INTERVAL * 3, fetchLatest: async () => {failures++; throw new Error('offline');}});
-  await failing(); await failing(); assert.equal(failures, 1);
+  const failTime = state.snoozeUntil + CHECK_INTERVAL * 3;
+  const failing = now => checkForUpdates(f.config, {context: f.context, now, fetchLatest: async () => {failures++; throw new Error('offline');}});
+  await failing(failTime);
+  await failing(failTime + 2 * 60 * 1000);
+  await failing(failTime + CHECK_INTERVAL - 1);
+  assert.equal(failures, 1, 'Offline check consumes the full 24h automatic window rather than retrying after 2m');
   assert.equal((await json(f.context.statePath)).checkError, 'Latest release check unavailable.');
 });
 
@@ -94,18 +95,18 @@ test('forced check and running refresh never install or suppress a later automat
   assert.equal(result.replaced, true);
 });
 
-test('the shipped compatibility file validates from its last declared starting version', () => {
+test('the shipped compatibility file includes 1.11.0 in fromVersions for <= 1.11 bridge while 1.12+ checks schema and runtime without requiring fromVersions', () => {
+  assert.equal(shipped.version, '1.12.0');
+  assert.equal(shipped.migration, 'none');
+  assert(shipped.fromVersions.includes('1.11.0'), '1.11.0 must remain in fromVersions so <= 1.11 updaters validate 1.12.0 cleanly');
   const from = shipped.fromVersions.at(-1);
-  assert(from, 'Release declares an eligible predecessor');
   assert.equal(compatibilityError(shipped, {fromVersion: from, toVersion: priorVersion, nodeVersion: '22.0.0', platform: 'linux', allowMajor: true}), null);
-});
-
-test('compatibility requires explicit starting version, stable same major, runtime, schema and no migration', () => {
   const options = {fromVersion: priorVersion, toVersion: candidateVersion, nodeVersion: '22.0.0', platform: 'linux'};
   assert.equal(compatibilityError(embedded, options), null);
+  assert.equal(compatibilityError({...embedded, fromVersions: []}, options), null, '1.12+ does not reject when fromVersion is absent from fromVersions');
   for (const [metadata, override] of [
-    [null, {}], [{...embedded, fromVersions: []}, {}], [{...embedded, migration: 'apply'}, {}],
-    [embedded, {toVersion: '1.0.0'}], [embedded, {fromVersion: `${priorVersion}-beta`}],
+    [null, {}], [{...embedded, migration: 'apply'}, {}],
+    [embedded, {toVersion: '1.0.0-rc.1'}], [embedded, {fromVersion: `${priorVersion}-beta`}],
     [embedded, {nodeVersion: '20.0.0'}], [embedded, {platform: 'win32'}], [embedded, {workspaceSchema: 3}],
     [{...embedded, schemas: {config: [], workspace: [1, 2]}}, {}], [{...embedded, runtime: {node: '*', platforms: ['linux']}}, {}],
     [{...embedded,schemas:{config:'1',workspace:'12'}},{}], [{...embedded,schemas:{config:[1,'2'],workspace:[1,2]}},{}],
@@ -113,35 +114,45 @@ test('compatibility requires explicit starting version, stable same major, runti
   ]) assert(compatibilityError(metadata, {...options, ...override}));
 });
 
-test('healthy automatic replacement verifies app, updates only pin after health and preserves project material', async t => {
+test('healthy automatic replacement keeps project.json pinless, preserves custom setup/TINKA.md prose, and leaves zero project.json Git churn', async t => {
   const f = await fixture(t);
   const configBefore = await readFile(f.config.configPath);
+  const projectManifestPath = path.join(f.project, 'tinka/project.json');
+  const manifestBefore = await readFile(projectManifestPath, 'utf8');
+  assert.equal('version' in JSON.parse(manifestBefore), false);
   const guide = path.join(f.project, 'TINKA.md'), setup = path.join(f.project, 'tinka/setup.mjs');
-  await writeFile(guide, 'Custom project instructions\n'); await writeFile(setup, '// Custom setup\n');
+  await writeFile(guide, '# Custom project instructions\n\nKeep these custom notes.\n'); await writeFile(setup, '// Custom setup\n');
   const notes = path.join(f.config.boardsRoot, 'private-notes.txt'); await writeFile(notes, 'Keep IDs and notes');
   await policy(f, 'auto');
   const result = await withAppLock(f.app, lockToken => checkForUpdates(f.config, {context: f.context, fetchLatest: async () => latest(), downloadRelease: source, lockToken}));
-  assert(result.replaced); assert.match(result.message, /Review and commit/);
-  assert.equal((await json(f.context.pinPath)).version, candidateVersion);
+  assert(result.replaced);
+  assert.doesNotMatch(result.message, /project\.json/);
+  assert.equal(await readFile(projectManifestPath, 'utf8'), manifestBefore, 'Zero routine project.json churn on update');
   assert.equal((await json(path.join(f.app, 'package.json'))).version, candidateVersion);
   assert(await installationPristine(f.app)); assert.deepEqual(await readFile(f.config.configPath), configBefore);
   assert.equal(await readFile(notes, 'utf8'), 'Keep IDs and notes');
-  assert.equal(await readFile(guide, 'utf8'), 'Custom project instructions\n'); assert.equal(await readFile(setup, 'utf8'), '// Custom setup\n');
+  assert((await readFile(guide, 'utf8')).startsWith('# Custom project instructions\n\nKeep these custom notes.\n'));
+  assert.equal(await readFile(setup, 'utf8'), '// Custom setup\n');
   await assert.rejects(readFile(`${f.config.configPath}.pid.json`), {code: 'ENOENT'});
 });
 
-test('modified or legacy-receipt apps never auto replace; explicit bootstrap notice also works on latest', async t => {
+test('modified or legacy-receipt apps pause silent auto updates, while bare cli.mjs update and update now install latest and save backup', async t => {
   const f = await fixture(t); await policy(f, 'auto'); let downloads = 0;
   await writeFile(path.join(f.app, 'custom.txt'), 'local overlay'); assert.equal(await installationPristine(f.app), false);
   let result = await checkForUpdates(f.config, {context: f.context, fetchLatest: async () => latest(), downloadRelease: async () => {downloads++; return source();}});
-  assert(result.message.includes('current standalone') && result.message.includes(`--version '${priorVersion}'`)); assert.equal(downloads, 0);
-  await rm(path.join(f.app, 'custom.txt'));
-  const receipt = path.join(f.app, 'INSTALLATION.json'); await writeFile(receipt, JSON.stringify({version: priorVersion, sha256: 'old-receipt'}));
-  assert.equal(await installationPristine(f.app), false);
-  f.config.version = candidateVersion;
-  result = await checkForUpdates(f.config, {context: f.context, fetchLatest: async () => latest(), downloadRelease: async () => {downloads++; return source();}});
-  assert(result.message.includes(`--version '${candidateVersion}'`)); assert.equal(downloads, 0);
+  assert(result.message.includes('node tinka/setup.mjs') && !result.message.includes('--version')); assert.equal(downloads, 0);
   await assert.rejects(installArchive({...archive, installDir: f.app, configPath: f.config.configPath, requirePristine: true}), /modified or lacks/);
+
+  // Explicit CLI `update` (with no subcommand!) installs latest directly even on non-pristine legacy installs, keeping a backup!
+  const feedEnv = {...process.env, TINKA_UPDATE_FEED: path.dirname(release.appZip)};
+  const bareOut = (await exec(node, [path.join(f.app, 'cli.mjs'), 'update', '--config', f.config.configPath], {env: feedEnv})).stdout;
+  assert.match(bareOut, /Updated Tinka .* Backup:/);
+  assert.equal((await json(path.join(f.app, 'package.json'))).version, candidateVersion);
+
+  // `update status` remains read-only and prints current version, policy, and exact update command.
+  const statusOut = (await exec(node, [path.join(f.app, 'cli.mjs'), 'update', 'status', '--config', f.config.configPath], {env: feedEnv})).stdout;
+  assert.match(statusOut, /\(current\) · policy: auto/);
+  assert.match(statusOut, /Update command: node .* update --config/);
 });
 
 test('already-running start checks offline once, returns verified existing URL and leaves process intact', async t => {
@@ -208,7 +219,6 @@ test('CLI waits for replacement lock before importing app implementation',async 
   await withAppLock(f.app,async()=>{
     await writeFile(implementation,"throw new Error('half-written implementation must not load');");
     pending=exec(node,[path.join(f.app,'cli.mjs'),'start','--config',f.config.configPath]);
-    // Give the launched bootstrap a bounded chance to reach the held lock.
     await new Promise(resolve=>setTimeout(resolve,100));
     await writeFile(implementation,original);
   });
@@ -222,20 +232,23 @@ test('standalone bootstrap and installer use exactly the same cooperating lock',
   assert.equal(section(bootstrap),section(installer));
 });
 
-test('manual and dotfolder configs keep distinct state and no portable pin is inferred', async t => {
+test('manual and dotfolder configs keep distinct state and no portable project root is inferred', async t => {
   const f = await fixture(t, false);
   const otherPath = path.join(path.dirname(f.config.configPath), 'b.json'); await writeFile(otherPath, JSON.stringify(f.config));
   const other = {...f.config, configPath: otherPath}; const otherContext = await updateContext(other, f.app);
-  assert.equal(f.context.pinPath, null); assert.notEqual(f.context.statePath, otherContext.statePath);
+  assert.equal(f.context.projectRoot, null); assert.equal('pinPath' in f.context, false);
+  assert.notEqual(f.context.statePath, otherContext.statePath);
   await policy(f, 'off'); assert.equal((await loadUpdateState(otherContext, other)).policy, 'notify');
   const separate = await fixture(t); assert.equal((await loadUpdateState(separate.context, separate.config)).policy, 'notify');
 });
 
-test('package metadata mismatch rejects before touching app or pin', async t => {
+test('package metadata mismatch rejects before touching app or project.json', async t => {
   const f = await fixture(t);
-  const pin = await readFile(f.context.pinPath);
-  await assert.rejects(installArchive({...archive, installDir: f.app, configPath: f.config.configPath, compatibility: {...embedded, migration: 'unknown'}, fromVersion: priorVersion, pinPath: f.context.pinPath}), /does not match/);
-  assert.equal((await json(path.join(f.app, 'package.json'))).version, priorVersion); assert.deepEqual(await readFile(f.context.pinPath), pin);
+  const manifestPath = path.join(f.project, 'tinka/project.json');
+  const manifestBefore = await readFile(manifestPath);
+  await assert.rejects(installArchive({...archive, installDir: f.app, configPath: f.config.configPath, compatibility: {...embedded, migration: 'unknown'}, fromVersion: priorVersion}), /does not match/);
+  assert.equal((await json(path.join(f.app, 'package.json'))).version, priorVersion);
+  assert.deepEqual(await readFile(manifestPath), manifestBefore);
 });
 
 test('published metadata is data-only, current version uses one request, archive binding is enforced',async t=>{
@@ -256,7 +269,9 @@ test('published metadata is data-only, current version uses one request, archive
     assert.equal((await json(path.join(f.app,'package.json'))).version,priorVersion);
     badDigest=false;
     const result=await withAppLock(f.app,lockToken=>checkForUpdates(f.config,{context:f.context,explicit:true,lockToken}));
-    assert(result.replaced); assert.equal((await json(f.context.pinPath)).version,candidateVersion);
+    assert(result.replaced);
+    assert.equal((await json(path.join(f.app,'package.json'))).version,candidateVersion);
+    assert.equal('version' in await json(path.join(f.project,'tinka/project.json')),false);
   }finally{globalThis.fetch=originalFetch;}
 });
 
@@ -269,39 +284,135 @@ test('unresponsive latest endpoint has a bounded check timeout',async()=>{
   finally{globalThis.fetch=originalFetch;server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
 
-test('failed candidate health rolls back app, exact config and pin; a prior owned service recovers', async t => {
+test('failed candidate health and pre-flight stage failure abort cleanly and preserve running server, config and project.json', async t => {
   const f = await fixture(t);
-  const broken = path.join(f.project, 'broken-source');
-  await mkdir(broken);
-  for (const file of ['README.md','LICENSE','AGENTS.md','IMPLEMENTATION_CONTRACT.md','package.json','cli.mjs','server.mjs','public','lib','docs','examples','scripts','skill']) await cp(path.resolve(file), path.join(broken, file), {recursive: true});
-  const server = path.join(broken, 'server.mjs');
-  await writeFile(server, (await readFile(server, 'utf8')).replace("app:'board-room'", "app:'broken-health'"));
-  // Health route's literal identity is changed; candidate still binds successfully.
-  assert((await readFile(server, 'utf8')).includes("app:'broken-health'"));
-  const {stdout} = await exec(node, [path.join(broken, 'scripts/package.mjs'), '--out', path.join(f.project, 'broken-release')]);
-  const bad = JSON.parse(stdout);
-  const sourceBad = {zipBytes: await readFile(bad.appZip), checksumText: await readFile(bad.appChecksum, 'utf8'), zipName: path.basename(bad.appZip)};
-  const configBefore = await readFile(f.config.configPath), pinBefore = await readFile(f.context.pinPath);
-  await assert.rejects(installArchive({...sourceBad, installDir: f.app, configPath: f.config.configPath, pinPath: f.context.pinPath}), /health identity/);
-  assert.equal((await json(path.join(f.app, 'package.json'))).version, priorVersion);
-  assert.deepEqual(await readFile(f.config.configPath), configBefore); assert.deepEqual(await readFile(f.context.pinPath), pinBefore);
-  // A checked-out portable project can lack local config entirely. Its pin
-  // still must survive a broken candidate's failed health verification.
-  await rm(path.join(f.project,'tinka/local'),{recursive:true});
-  await assert.rejects(installMain(['--project',f.project,'--version',bad.version,'--zip',bad.appZip,'--checksum',bad.appChecksum]),/health identity/);
-  assert.deepEqual(await readFile(f.context.pinPath),pinBefore);
-  assert.equal((await json(path.join(f.app,'package.json'))).version,priorVersion);
+  const manifestPath = path.join(f.project, 'tinka/project.json');
+  const manifestBefore = await readFile(manifestPath);
+  const configBefore = await readFile(f.config.configPath);
+
+  // (1) Pre-flight stage failure: broken cli.mjs in candidate archive aborts BEFORE stopping the live server!
   const cli = path.join(f.app, 'cli.mjs');
   await exec(node, [cli, 'start', '--config', f.config.configPath]);
-  const prior = await json(`${f.config.configPath}.pid.json`);
-  await assert.rejects(installArchive({...sourceBad, installDir: f.app, configPath: f.config.configPath, pinPath: f.context.pinPath}), /health identity/);
+  const liveBeforePreflight = await json(`${f.config.configPath}.pid.json`);
+  const brokenStageSource = path.join(f.project, 'broken-stage-source');
+  await mkdir(brokenStageSource);
+  for (const file of sourceFiles) await cp(path.resolve(file), path.join(brokenStageSource, file), {recursive: true});
+  await writeFile(path.join(brokenStageSource, 'lib/tools.mjs'), "throw new Error('corrupt staged module');\n");
+  const badStage = JSON.parse((await exec(node, [path.join(brokenStageSource, 'scripts/package.mjs'), '--out', path.join(f.project, 'broken-stage-release')])).stdout);
+  await assert.rejects(installArchive({zipBytes: await readFile(badStage.appZip), checksumText: await readFile(badStage.appChecksum, 'utf8'), zipName: path.basename(badStage.appZip), installDir: f.app, configPath: f.config.configPath}), /Staged app pre-flight check failed/);
+  const liveAfterPreflight = await json(`${f.config.configPath}.pid.json`);
+  assert.equal(liveAfterPreflight.pid, liveBeforePreflight.pid, 'Live server PID was never stopped when pre-flight stage check failed');
+
+  // (2) Health verification failure after stage passes pre-flight rolls back app and recovers prior owned service.
+  const brokenHealthSource = path.join(f.project, 'broken-health-source');
+  await mkdir(brokenHealthSource);
+  for (const file of sourceFiles) await cp(path.resolve(file), path.join(brokenHealthSource, file), {recursive: true});
+  const serverFile = path.join(brokenHealthSource, 'server.mjs');
+  await writeFile(serverFile, (await readFile(serverFile, 'utf8')).replace("app:'board-room'", "app:'broken-health'"));
+  const badHealth = JSON.parse((await exec(node, [path.join(brokenHealthSource, 'scripts/package.mjs'), '--out', path.join(f.project, 'broken-health-release')])).stdout);
+  const sourceBad = {zipBytes: await readFile(badHealth.appZip), checksumText: await readFile(badHealth.appChecksum, 'utf8'), zipName: path.basename(badHealth.appZip)};
+  await assert.rejects(installArchive({...sourceBad, installDir: f.app, configPath: f.config.configPath}), /health identity/);
   const restored = await json(`${f.config.configPath}.pid.json`);
-  assert.notEqual(restored.pid, prior.pid);
   const health = await fetch(`${restored.url}api/health`).then(response => response.json());
   assert.equal(health.version, priorVersion); assert.equal(health.configPath, f.config.configPath);
+  assert.deepEqual(await readFile(f.config.configPath), configBefore);
+  assert.deepEqual(await readFile(manifestPath), manifestBefore);
 });
 
-test('every install and portable start keeps the AGENTS.md block current; manual layouts and failures are safe', async t => {
+test('dead .pid.json cleanup, foreground serve stop, SSE updating broadcast, and inbox --watch reconnect across backend swap', async t => {
+  const f = await fixture(t);
+  const cli = path.join(f.app, 'cli.mjs');
+  const pidFile = `${f.config.configPath}.pid.json`;
+
+  // (a) Stale dead .pid.json is cleaned up without throwing ownership error on stopManaged or installArchive.
+  await writeFile(pidFile, JSON.stringify({pid: 2147483647, token: 'stale-dead-token', configPath: f.config.configPath, state: 'ready'}));
+  const stopDead = await stopManaged(await loadConfig(f.config.configPath));
+  assert.equal(stopDead, 2147483647);
+  assert.equal(await readRuntime(await loadConfig(f.config.configPath)), null);
+
+  // (b) Foreground `cli.mjs serve` (even invoked with relative paths) records mode: 'foreground',
+  // refuses foreign-checkout stopManaged, and stops cleanly via its own `cli.mjs stop` (or installArchive)!
+  const fg = spawn(node, ['tinka/app/cli.mjs', 'serve', '--config', 'tinka/local/config.json'], {cwd: f.project, stdio: ['ignore', 'pipe', 'pipe']});
+  t.after(() => { try { fg.kill('SIGTERM'); } catch {} });
+  let serveOut = '';
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('serve timeout')), 8000);
+    fg.stdout.on('data', chunk => {
+      serveOut += chunk.toString('utf8');
+      if (serveOut.includes('listening on')) { clearTimeout(timer); resolve(); }
+    });
+    fg.once('exit', code => { clearTimeout(timer); reject(new Error(`serve exited early (${code})`)); });
+  });
+  const fgRecord = await json(pidFile);
+  assert.equal(fgRecord.mode, 'foreground');
+  await assert.rejects(stopManaged(await loadConfig(f.config.configPath)), /PID ownership could not be validated/);
+  const stoppedFg = await exec(node, [cli, 'stop', '--config', f.config.configPath]);
+  assert.match(stoppedFg.stdout, new RegExp(`PID ${fgRecord.pid}`));
+  assert.equal(await readRuntime(await loadConfig(f.config.configPath)), null);
+
+  // (c) Start managed server + workspace + SSE client + `inbox --watch`, then run a real installArchive swap!
+  await exec(node, [cli, 'tools', 'call', 'board.create', '--config', f.config.configPath, '--json', JSON.stringify({id: 'swap-board', title: 'Swap board'})]);
+  await exec(node, [cli, 'start', '--config', f.config.configPath]);
+  const beforeSwap = await json(pidFile);
+  const healthBefore = await fetch(`${beforeSwap.url}api/health`).then(r => r.json());
+
+  // Connect SSE stream to verify `installArchive` triggers `event: updating` before stopping the old server.
+  const sseAbort = new AbortController();
+  const sseRes = await fetch(`${beforeSwap.url}api/events?workspace=${encodeURIComponent(healthBefore.workspaceId)}`, {signal: sseAbort.signal});
+  const sseReader = sseRes.body.getReader();
+  const decoder = new TextDecoder();
+  let sseText = '';
+  const collectSse = (async () => {
+    try {
+      for (;;) {
+        const {value, done} = await sseReader.read();
+        if (done) break;
+        sseText += decoder.decode(value, {stream: true});
+      }
+    } catch {}
+  })();
+
+  // Start `inbox --watch` against the live server before the swap.
+  const watcher = spawn(node, [cli, 'inbox', '--watch', '--timeout', '20', '--label', 'Swap Agent', '--config', f.config.configPath], {stdio: ['ignore', 'pipe', 'pipe']});
+  t.after(() => { try { watcher.kill('SIGTERM'); } catch {} });
+  // Wait until the server registers the watching agent.
+  for (let i = 0; i < 40; i++) {
+    const agents = await fetch(`${beforeSwap.url}api/agents`).then(r => r.json()).catch(() => ({watching: []}));
+    if (agents.watching.length === 1) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+
+  // Perform the live backend swap!
+  const swapped = await installArchive({...archive, installDir: f.app, configPath: f.config.configPath});
+  assert.equal(swapped.restarted, true);
+  await collectSse;
+  sseAbort.abort();
+  assert.match(sseText, /event: updating\ndata: \{.*"to":/, 'Live SSE stream received event: updating before old server closed');
+
+  const afterSwap = await json(pidFile);
+  assert.equal(afterSwap.port, beforeSwap.port, 'Backend swap rebound the exact same port without hopping');
+  assert.notEqual(afterSwap.pid, beforeSwap.pid);
+
+  // Verify `inbox --watch` automatically reconnected to the new server and picks up a post-swap comment!
+  let reconnected = false;
+  for (let i = 0; i < 50; i++) {
+    const agents = await fetch(`${afterSwap.url}api/agents`).then(r => r.json()).catch(() => ({watching: []}));
+    if (agents.watching.length === 1) { reconnected = true; break; }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(reconnected, true, 'inbox --watch automatically reconnected to the swapped backend');
+
+  let watchOutput = '';
+  watcher.stdout.on('data', chunk => { watchOutput += chunk.toString('utf8'); });
+  await exec(node, [cli, 'tools', 'call', 'feedback.comment', '--config', f.config.configPath, '--json', JSON.stringify({boardId: 'swap-board', author: {id: 'matt', label: 'Matt', kind: 'human'}, body: 'Delivered after swap', to: {kind: 'agent'}, status: 'sent'})]);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('inbox --watch did not exit on post-swap comment')), 6000);
+    watcher.once('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`inbox --watch exit ${code}`)); });
+  });
+  assert.match(watchOutput, /Delivered after swap/);
+});
+
+test('every install and portable start keeps AGENTS.md and TINKA.md blocks current; manual layouts and failures are safe', async t => {
   const {PREVIOUS_TINKA_SECTIONS: [oneLiner, unmarked], tinkaBlock} = await import('../lib/project.mjs');
   const block = tinkaBlock();
   const f = await fixture(t);
@@ -309,15 +420,13 @@ test('every install and portable start keeps the AGENTS.md block current; manual
   const cli = path.join(f.app, 'cli.mjs'), configPath = f.config.configPath;
   const claudeText = `# Claude\n\n${oneLiner}\n`;
   await writeFile(agents, `# Rules\n\n${oneLiner}\n\n## After\n`); await writeFile(claude, claudeText);
-  // An unattended update: the new app's health-probe start applies its own text.
   await policy(f, 'auto');
   const auto = await withAppLock(f.app, lockToken => checkForUpdates(f.config, {context: f.context, fetchLatest: async () => latest(), downloadRelease: source, lockToken}));
   assert.equal(auto.replaced, true);
-  assert.match(auto.message, /Review and commit tinka\/project\.json and the updated Tinka section in AGENTS\.md\./);
+  assert.doesNotMatch(auto.message, /project\.json/);
   assert.equal(await readFile(agents, 'utf8'), `# Rules\n\n${block}\n\n## After\n`);
   assert.equal(await readFile(claude, 'utf8'), claudeText);
   await policy(f, 'notify');
-  // A normal start migrates 0.7.6's unmarked text once; the next start writes nothing.
   await writeFile(agents, `# Rules\n\n${unmarked}\n`);
   const first = (await exec(node, [cli, 'start', '--config', configPath])).stdout;
   assert.match(first, /Updated the Tinka section in AGENTS\.md\.\nTinka \/ Fixture started/);
@@ -326,7 +435,6 @@ test('every install and portable start keeps the AGENTS.md block current; manual
   assert.doesNotMatch(second, /Tinka section|Warning/);
   assert.equal(await readFile(agents, 'utf8'), `# Rules\n\n${block}\n`);
   await exec(node, [cli, 'stop', '--config', configPath]);
-  // A refresh failure is a warning; start and update still succeed.
   await rm(agents); await mkdir(agents);
   const warned = (await exec(node, [cli, 'start', '--config', configPath])).stdout;
   assert.match(warned, /^Warning: Tinka could not refresh AGENTS\.md: .*\nTinka \/ Fixture started/m);
@@ -334,7 +442,6 @@ test('every install and portable start keeps the AGENTS.md block current; manual
   const failedRefresh = await withAppLock(f.app, lockToken => checkForUpdates(f.config, {context: f.context, fetchLatest: async () => latest(), downloadRelease: source, explicit: true, lockToken}));
   assert.equal(failedRefresh.replaced, true);
   assert.equal(await readFile(claude, 'utf8'), claudeText);
-  // Manual layouts have no project root: no install or start writes AGENTS.md.
   const manual = await fixture(t, false);
   const outside = path.join(manual.project, 'AGENTS.md');
   await writeFile(outside, `${oneLiner}\n`);
@@ -346,38 +453,31 @@ test('every install and portable start keeps the AGENTS.md block current; manual
   assert.equal(await readFile(outside, 'utf8'), `${oneLiner}\n`);
 });
 
-test('a major update is offered with clear wording and installs only after consent', async t => {
+test('silent automatic updates pause for major releases while explicit CLI update installs latest directly', async t => {
   const majorVersion = `${Number(priorVersion.split('.')[0]) + 1}.0.0`, shown = majorVersion.replace(/\.0$/, '');
   const next = await variant('major', majorVersion, [priorVersion]);
   const digest = createHash('sha256').update(next.archive.zipBytes).digest('hex');
   const f = await fixture(t); let downloads = 0;
   const options = extra => ({context: f.context, fetchLatest: async () => ({version: majorVersion, compatibility: {...next.embedded, archiveSha256: digest}}), downloadRelease: async () => { downloads++; return {...next.archive, compatibility: next.embedded}; }, ...extra});
-  const offered = new RegExp(`^Tinka ${shown.replaceAll('.', '\\.')} is available \\(installed ${priorVersion.replace(/\.0$/, '').replaceAll('.', '\\.')}\\)\\. This is a major update; ask the user before updating\\.\nAfter the user agrees: node .*cli\\.mjs' update --config .* now --major\n`);
-  // The rule itself: consent replaces the old refusal; every other check stays.
   const versions = {fromVersion: priorVersion, toVersion: majorVersion, nodeVersion: '22.0.0', platform: 'linux'};
   assert.equal(compatibilityError(next.embedded, versions), MAJOR_UPDATE_CONSENT);
   assert.equal(compatibilityError(next.embedded, {...versions, allowMajor: true}), null);
-  assert.match(compatibilityError({...next.embedded, fromVersions: []}, {...versions, allowMajor: true}), /no explicit compatibility/);
-  assert.equal(compatibilityError({...embedded}, {fromVersion: priorVersion, toVersion: candidateVersion, nodeVersion: '22.0.0', platform: 'linux'}), null);
-  // Automatic updates never cross a major version: the stopped start only offers it.
+  assert.equal(compatibilityError({...next.embedded, fromVersions: []}, {...versions, allowMajor: true}), null);
+  // Silent policy === 'auto' pauses and offers major notice instead of replacing automatically.
   await policy(f, 'auto');
   const unattended = await withAppLock(f.app, lockToken => checkForUpdates(f.config, options({lockToken})));
-  assert.equal(unattended.replaced, false); assert.match(unattended.message, offered);
-  assert.doesNotMatch(unattended.message, /Always install|Update now:/);
-  assert.equal(downloads, 0); assert.equal((await json(path.join(f.app, 'package.json'))).version, priorVersion);
-  // Status repeats the offer; plain update now does not install it.
-  const status = await updateCommand(f.config, 'status', null, {context: f.context});
-  assert.match(status.message, /^Tinka updates: auto\. .*\nTinka .* is available .*This is a major update; ask the user before updating\.\nAfter the user agrees: .* now --major/s);
-  const plain = await withAppLock(f.app, lockToken => checkForUpdates(f.config, options({lockToken, explicit: true})));
-  assert.equal(plain.replaced, false); assert.match(plain.message, offered); assert.equal(downloads, 0);
-  await assert.rejects(updateCommand(f.config, 'check', null, options({major: true})), /--major goes with update now/);
-  // The installer enforces consent too.
-  await assert.rejects(installArchive({...next.archive, installDir: f.app, configPath: f.config.configPath, compatibility: next.embedded, fromVersion: priorVersion, pinPath: f.context.pinPath}), /major update; ask the user/);
+  assert.equal(unattended.replaced, false);
+  assert.match(unattended.message, new RegExp(`Tinka ${shown.replaceAll('.', '\\.')} is available.*This is a major update`));
+  assert.equal(downloads, 0);
   assert.equal((await json(path.join(f.app, 'package.json'))).version, priorVersion);
-  assert.equal((await json(f.context.pinPath)).version, priorVersion);
-  // With the user's yes: update now --major installs it, with the usual checks.
-  const yes = await withAppLock(f.app, lockToken => updateCommand(f.config, 'now', null, options({lockToken, major: true})));
-  assert.equal(yes.replaced, true); assert.equal(downloads, 1);
+  const status = await updateCommand(f.config, 'status', null, {context: f.context});
+  assert.match(status.message, /policy: auto/);
+  assert.match(status.message, /This is a major update/);
+  await assert.rejects(updateCommand(f.config, 'check', null, options({major: true})), /--major goes with update \[now\]/);
+  // Explicit `update now` (even without `--major`, and also accepting `--major`) installs the major release directly!
+  const explicitInstall = await withAppLock(f.app, lockToken => updateCommand(f.config, 'now', null, options({lockToken})));
+  assert.equal(explicitInstall.replaced, true);
+  assert.equal(downloads, 1);
   assert.equal((await json(path.join(f.app, 'package.json'))).version, majorVersion);
-  assert.equal((await json(f.context.pinPath)).version, majorVersion);
+  assert.equal('version' in await json(path.join(f.project, 'tinka/project.json')), false);
 });

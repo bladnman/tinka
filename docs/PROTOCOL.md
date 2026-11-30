@@ -793,7 +793,7 @@ as committed, and the feedback index is written only by commits and rebuilds.
 `feedback.inbox` shape, holding the request until something arrives or the wait ends;
 `GET /api/agents` returns `{watching:[{actor:{id,label?},since}]}` and `/api/events`
 sends `event: presence` with it. `inbox --watch [--timeout S]` waits through that
-long-poll (or a file watch without a server). Arrow anchors are
+long-poll (or a file watch without a server) and reconnects automatically across in-place backend update swaps. Arrow anchors are
 `{kind:"decoration",decorationId,along,offset?,x,y}` on line decorations;
 `repinComment {threadId,actor,anchor,targetLabel?}` (feedback.repin) moves a point
 or arrow pin with `anchorHistory`; agents may re-pin only their own threads. Scoped feedback/vote writes share the same lock/journal/revision/
@@ -876,7 +876,10 @@ backoff; healthy roots do not get a periodic reconciliation loop.
 
 Initial connection, reconnection, visibility return and online return synchronize
 current state rather than replaying an event history. Generation IDs are process
-local and may restart. Remote reconciliation preserves review drafts, defers
+local and may restart. Before an in-place update stops the server, the hub emits
+`event: updating` so all open browser tabs and same-origin Markdown editor iframes
+hold and idempotently retry writes across the swap without showing transient
+`"Reconnecting…"` flicker. Remote reconciliation preserves review drafts, defers
 through active pointers/editing/writes and retains keyed media; changed active
 content offers reload. Source change notifications do not authorize replacing an
 active reader or saving its draft. Independent project instances retain separate
@@ -950,52 +953,83 @@ The sections below describe schema 1 folders. They remain readable without migra
 
 ## Start and update this instance
 
-Run `node /absolute/app/cli.mjs start --config /absolute/config.json` whenever
-returning to boards. It verifies/reuses a healthy owned instance and checks latest
-release information when due under this project's shared throttle: 15 minutes
-after success, 2 minutes after failure. Visible Home and board pages refresh on
-open, foreground return and when due; hidden tabs do not poll for releases.
-Running-page checks fetch metadata only and retain prior offers and the last
-successful date after failure. Default notify reminds once per new release. `update later` snoozes 24h; `update policy
-auto|notify|off` controls local consent and `update now` explicitly installs/retries.
-Use the same `--config` for every command. `update check` refreshes metadata only.
-Auto replacement requires explicit version-bound runtime/schema compatibility,
-no migration and unchanged app file baselines; it occurs only before a stopped
-start. Source checkouts skip automatic checks. The [README](../README.md#updates-for-one-project)
-describes local state, old-receipt bootstrap, checksums, health and recovery.
-Setup without version arguments remains a pinned restore. New automatic configs choose a random
-45000–45999 port. A start reuses a verified matching instance; otherwise it binds
-the saved port first and retries distinct random ports in that range (20 binds
-total), leaving foreign listeners alone. A successful fallback is saved and
-reported explicitly. Fixed and legacy ports stay fixed. Always use the actual
-URL printed by start rather than an old bookmark.
+Tinka is never version-pinned. Run `node /absolute/app/cli.mjs start --config /absolute/config.json`
+whenever returning to boards. It verifies/reuses a healthy owned instance and runs
+automatic update discovery at most once per rolling 24 hours (`CHECK_INTERVAL = 24h`,
+`86,400,000ms`), reserving `lastAttemptAt` atomically *before* network I/O under a
+dedicated non-blocking `.update-check.lock` (separate from `.app.operation-lock` so
+checks never block CLI commands). Offline or failed checks consume the 24-hour
+automatic window instead of retrying every few minutes, preserve any already-known
+newer version offer and `lastSuccessfulCheckAt`, and never show `"Check failed"` on
+the main canvas status bar. Visible Home and board pages trigger unforced refresh on
+open, foreground return and when due; hidden tabs, `off`, and source checkouts do not
+poll for releases.
 
-The browser's notice uses three routes. GET `/api/update` is read-only:
-`{installed,version,display,project,pin,agentCommand,policy,checkedAt,lastSuccessfulCheckAt,nextCheckAt,checkFailed,refreshEnabled,latest,notice,install}`,
+Release discovery reads `https://tinka.metal-sole.com/version.txt`, falling back to
+the `HEAD https://github.com/bladnman/tinka/releases/latest` redirect and direct
+release asset URLs with `User-Agent: tinka-updater` (or `TINKA_UPDATE_FEED=/absolute/folder`
+for local feeds). Default policy is `notify` (surfaces `"↑ Tinka X.Y available"` in the
+UI and `current → latest` on `start`). `update` (bare `update` or `update now`) checks
+online and updates straight to the **latest** release; `update status` is read-only;
+`update check` forces an immediate online metadata check without installing;
+`update later` snoozes notices for 24h; `update policy notify|auto|off` sets local
+policy (`auto` installs compatible minor updates automatically, pausing for confirmation
+only when a major or migration boundary is crossed; `off` disables automatic checks
+and in-browser update prompts while still allowing manual CLI updates). `node tinka/setup.mjs` and
+`node /absolute/tinka-install.mjs --project /absolute/project` likewise install or
+update Tinka to the **latest** online release (`--zip PATH --checksum PATH` tests local
+candidate packages; `setup.mjs` falls back silently to `tinka/packages/` only if
+`tinka/app` is missing and offline). Use the same `--config` for every command.
+
+New automatic configs choose a random 45000–45999 port. Normal `start` reuses a
+verified matching instance; otherwise it binds the saved port first and retries
+distinct random ports in that range (20 binds total), leaving foreign listeners alone
+and saving/reporting any fallback port. During an in-place update swap, the restarted
+server retries binding the **exact saved port** for up to 2 seconds across `TIME_WAIT`
+so `auto` configs never hop ports mid-swap. Fixed and legacy ports stay fixed. Always
+use the actual URL printed by `start` rather than an old bookmark.
+
+The browser and updater use four routes. `GET /api/update` is read-only:
+`{installed,version,display,project,agentCommand,policy,lastAttemptAt,checkedAt,lastSuccessfulCheckAt,nextCheckAt,checkFailed,refreshEnabled,latest,notice,install}`,
 where `latest` is `{version,display,major,notes}`, `notice` is
 `{kind:compatible|major|review|failed|deferred,version,display,major,reason,snoozed}`
 and `install` is `{state:running|updated|failed,from,to,display,major,startedAt,reason?}`.
-It carries no local paths except the agent command (relative in a portable project)
-and is empty for a source checkout. POST `/api/update/install` takes
-`{version, consent?}`: `version` must be the update on offer, and a major update
-needs `consent:"major"` (a compatible one takes none). It refuses with 409 when
-updates are off, an install is running, the copy is modified or compatibility needs
-review, then starts `update now [--major] --to VERSION` detached and answers 202;
-the record beside the update state (`updates.install.json`, log `updates.install.log`)
-lets the restarted server report the outcome. POST `/api/update/preference` takes
-`{action:"later"}`, `{action:"check"}`, `{action:"refresh"}` or `{action:"policy",policy}`
-and returns the new state. `refresh` is an unforced metadata-only check under the
-app lock, sharing the per-project throttle across tabs; `check` is forced and
-metadata-only. Neither installs into the running UI. `refreshEnabled` is false
-for source checkouts and Off; `checkedAt` records attempts while
-`lastSuccessfulCheckAt` records successful discovery. Both writes use the ordinary JSON, Host/Origin and `x-tinka-workspace`
-guards.
+It carries no local paths except `agentCommand` (relative in a portable project) and is
+empty for a source checkout. `POST /api/update/install` accepts `{version?,consent?:"major"}`
+and starts a detached update to the **latest** release (`202 {install:{state:"running",from,to,display,major,startedAt}}`),
+broadcasting `event: updating` over `/api/events` SSE and recording `updates.install.json`
+and `updates.install.log` beside update state so the restarted server can report outcome.
+There is no `NOT_PRISTINE` browser block (`.app.backup-*` is always saved), no `--to`
+stale-offer rejection, and no extra `--major` flag gate when the user explicitly clicked
+**Update now** (`400` on malformed input; `409` when running from a source checkout, when
+`policy` is `"off"`, when an install is already running, when no newer update is available,
+or when `review` / incompatible `migration`/`schemas`/`runtime` block installation). Once
+pending browser saves flush and the swapped server answers `/api/health`, the **initiating
+tab reloads automatically** preserving canvas zoom, pan, round, and open item, while *other*
+open tabs or background CLI updates show the passive `"Tinka X.Y updated · Refresh"` prompt.
+`POST /api/update/preference` takes `{action:"later"}`, `{action:"check"}`,
+`{action:"refresh"}` or `{action:"policy",policy:"notify"|"auto"|"off"}` and returns
+the updated view (`refresh` is unforced and shares the 24h `.update-check.lock`
+window; `check` forces an immediate metadata-only check). `POST /api/update/updating`
+accepts `{from?,to?,display?}` (strings up to 64 characters) and returns `200 {ok:true}`,
+letting CLI/installer updates notify a running loopback server to broadcast `event: updating`
+over `/api/events` SSE before stopping it. All three `POST` routes enforce the ordinary
+JSON, loopback `Host`/`Origin` (`Sec-Fetch-Site`), and live `x-tinka-workspace` write guards.
+
+Seamless swap sequence: stage verified archive into `.app.stage-*`, run a pre-flight
+boot check *before* touching the live server, broadcast `event: updating` over
+`/api/events` SSE so open tabs and Markdown iframes hold and retry writes cleanly,
+drain and stop the verified owned server (cleaning up stale dead `.pid.json` and
+foreground `serve` records within an 11s drain window), atomically swap `tinka/app`
+(keeping `.app.backup-*`), rebind the exact saved port (2s retry), verify `/api/health`
+(rolling back to `.app.backup-*` on failure), reconnect `inbox --watch`, and refresh
+`tinka/setup.mjs`, `AGENTS.md` markers, `TINKA.md` markers, and pinless `tinka/project.json`.
 
 ## Start a board
 
 Create a board with `node cli.mjs board create SLUG --config /absolute/config.json --title "Title"`. Its immediate folder under `boardsRoot` contains `AGENTS.md`, `board.json`, `rounds.json`, `build-state.json`, and `.state/notes.json`. Before the workspace is initialized, this is a legacy folder board: the workspace tools (`item.create`, `board.get`) cannot use it until `workspace migrate --dry-run`, then `--apply`, which keeps its ID. To fill a board with the workspace tools, create it with `tools call board.create` instead. The portable guide stays with the board. Use `board guide SLUG --config PATH` to add it to an older board without overwriting an existing guide. No installed skill is required. The app never executes a manifest or an experiment start command. Keep source and evidence in that external board folder; keep the application installation replaceable.
 
-Keep durable boards in project version control, including assets, experiment handoffs and `.state/notes.json`. A portable project records its relative boards path and version pin in `tinka/project.json`; the checked-in `tinka/setup.mjs` restores the app and rebuilds machine-local config after checkout. See the [root README](../README.md) and [agent guide](AGENT.md). Existing external boards remain supported and need their own explicit backup or transfer; they are not automatically included by checking out a product repository.
+Keep durable boards in project version control, including assets, experiment handoffs and `.state/notes.json`. A portable project records its project label, relative boards path and release repository in `tinka/project.json` (`{ "schemaVersion": 1, "projectLabel": "...", "boards": "...", "repo": "bladnman/tinka" }`, never version-pinned); the checked-in `tinka/setup.mjs` installs or updates Tinka to the latest release and rebuilds machine-local config after checkout. See the [root README](../README.md) and [agent guide](AGENT.md). Existing external boards remain supported and need their own explicit backup or transfer; they are not automatically included by checking out a product repository.
 
 New workspaces have no boards, and new boards have no experiments. Create only what the owner requests. Do not add a reference board, workspace guide, sample or starter experiment unless requested. Reference material is ordinary optional content and can be removed like any other item.
 

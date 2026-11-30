@@ -54,36 +54,44 @@ Setup creates an empty boards folder and this project structure:
 
 ```text
 AGENTS.md                 Short Tinka section: visual work also goes on boards, share direct links; see TINKA.md
-TINKA.md                  Board location, restore and operating instructions
+TINKA.md                  Board location, setup/update and operating instructions
 tinka/
-  project.json            Version pin, project label, relative boards path
-  setup.mjs               Standalone restore helper to commit with the project
+  project.json            Project label, relative boards path and release repo (never version-pinned)
+  setup.mjs               Standalone install and update helper to commit with the project
   .gitignore              Ignores only replaceable app and machine-local state
   app/                    Replaceable app; ignored by default
   local/                  This machine's config, process record and log; ignored
 design/boards/            Commit boards, assets, handoffs and .state/notes.json
 ```
 
-Tinka keeps that section current in the project-root `AGENTS.md` (read by Codex,
-Claude Code and other agents), creating the file if needed. The section sits
-between `<!-- tinka:start … -->` and `<!-- tinka:end -->` markers: setup, every
-install and update, and each start of a portable project replace what is between
-them and never change anything outside. Earlier unmarked Tinka text is converted
-in place. No other instruction file is written.
+Tinka keeps its managed sections current in both the project-root `AGENTS.md` (read by Codex,
+Claude Code and other agents, created if needed) and `TINKA.md`, as well as refreshing
+`tinka/setup.mjs` and stripping any legacy `version` key from `tinka/project.json`.
+Managed instructions sit between `<!-- tinka:start … -->` and `<!-- tinka:end -->`
+markers: setup, every install and update, and each start of a portable project
+replace what is between those markers and never change project-owned text outside
+them. Earlier unmarked stock Tinka sections are converted in place. No other
+instruction file is written.
 
-Commit the instructions, setup helper, version pin and complete boards. On a new
-machine, the app and local config can be absent. Run from the checked-out root:
+Commit `TINKA.md`, `AGENTS.md`, `tinka/project.json`, `tinka/setup.mjs`, `tinka/.gitignore`
+and complete boards. Tinka is never version-pinned: `tinka/project.json` holds
+`{ "schemaVersion": 1, "projectLabel": "...", "boards": "...", "repo": "bladnman/tinka" }`,
+while what is currently installed on this machine lives locally in ignored
+`tinka/app/package.json` and `tinka/app/INSTALLATION.json`. On a new machine (or whenever
+you want to install or update to the latest release), run from the checked-out root:
 
 ```sh
 node tinka/setup.mjs
 node tinka/app/cli.mjs start --config tinka/local/config.json
 ```
 
-Setup restores the pinned version rather than silently choosing a newer release.
-It resolves relative project paths on this machine and preserves boards and notes.
-For offline restoration, commit the matching `tinka/packages/tinka-vVERSION.zip`
-and its `.sha256` sidecar. Setup selects that bundle automatically by version pin.
-Without a bundle it needs network access, or `--zip` and `--checksum` for a local package.
+`setup.mjs` (like `tinka-install.mjs --project /absolute/project`) resolves and installs the
+**latest** online release (`https://tinka.metal-sole.com/version.txt`, falling back to
+`HEAD https://github.com/bladnman/tinka/releases/latest` redirect and direct release asset
+downloads with `User-Agent: tinka-updater`), verifies its SHA-256 checksum, and resolves
+relative project paths on this machine while preserving boards and notes. For local candidate
+smoke testing, pass `--zip` and `--checksum` (and if `tinka/app` is missing while offline,
+`setup.mjs` falls back silently to a local archive in `tinka/packages/` when present).
 Boards and experiment handoffs remain readable without the app. A hidden folder
 is not automatically excluded by Git: what travels is what you commit. Check
 ignore rules, especially for `.state/notes.json`. You may deliberately vendor an
@@ -652,131 +660,97 @@ replacing an existing guide:
 node /absolute/app/cli.mjs board guide board-slug --config /absolute/config.json
 ```
 
-The optional Tinka skill is a small discovery pointer. Install it only if useful;
-app upgrades do not require updating it. No global registry is needed for portable
+A global `tinka` skill is available for installing or updating Tinka where it isn't
+installed yet and pointing agents to a project's `TINKA.md`; Tinka itself needs no
+skill once installed in a project. No global registry is needed for portable
 projects. Legacy workspace pointers and external data layouts remain supported.
 
 Browser storage keys include an identity derived from this config's canonical path and boards root, adding a custom workspace metadata root when it differs from the default. A different project later using the same port cannot inherit its notes or view settings. Note writes also check the workspace identity, so stale tabs cannot write into a project that later takes their old port. Legacy server notes remain in each board's `.state/notes.json`; schema 2 review notes are canonical item metadata. Older unscoped browser caches are left untouched and are not automatically imported. Export any browser-only notes from the old app before upgrading.
 
 ## Updates for one project
 
-Run the normal start command whenever returning to a project's boards, even if
-its server is already running:
+Tinka is never version-pinned. Run the normal start command whenever returning to a
+project's boards, even if its server is already running:
 
 ```sh
 node tinka/app/cli.mjs start --config tinka/local/config.json
 ```
 
 Start verifies and returns the existing instance's URL, or starts it when stopped.
-Installed copies share a release-check throttle across this project's tabs:
-15 minutes after success, or 2 minutes after a failed attempt. Start checks when
-due; visible Home and board pages also check on opening, returning to the
-foreground and when the next check is due. Hidden tabs do not poll for releases.
-A failed refresh retains any prior newer offer and shows the last successful date.
-Checks have a short bounded timeout and never install into a running UI.
+Automatic update discovery runs **at most once per rolling 24 hours** (`86,400,000ms`),
+reserving `lastAttemptAt` atomically *before* network I/O under a dedicated non-blocking
+`.update-check.lock`. Offline or failed checks also wait 24 hours instead of retrying
+every few minutes, never block CLI commands, preserve any already-known newer version
+offer and the last successful check date, and never show `"Check failed"` on the main
+canvas status bar. Start checks when due; visible Home and board pages also check on
+opening, returning to the foreground, and when the 24-hour window is due. Hidden tabs,
+`off`, and source checkouts do not poll for releases.
 
 Official release discovery reads `https://tinka.metal-sole.com/version.txt` first,
-with GitHub as the fallback. The site counts checks per UTC day without storing
-IP addresses; the app sends no project paths, project IDs or client identifiers.
-The default is **notify**: one concise agent-readable notice per new release,
-with commands for the following choices:
+falling back to the `HEAD https://github.com/bladnman/tinka/releases/latest` redirect
+and direct release asset downloads with `User-Agent: tinka-updater`. The site counts
+checks per UTC day without storing IP addresses; the app sends no project paths,
+project IDs or client identifiers.
+
+The default policy is **notify** (announcing `"↑ Tinka X.Y available"` in the UI and
+`current → latest` on `start`). Use the same `--config` for CLI update commands:
 
 ```sh
+node tinka/app/cli.mjs update --config tinka/local/config.json
 node tinka/app/cli.mjs update now --config tinka/local/config.json
+node tinka/app/cli.mjs update check --config tinka/local/config.json
 node tinka/app/cli.mjs update later --config tinka/local/config.json
+node tinka/app/cli.mjs update status --config tinka/local/config.json
 node tinka/app/cli.mjs update policy auto --config tinka/local/config.json
 node tinka/app/cli.mjs update policy notify --config tinka/local/config.json
 node tinka/app/cli.mjs update policy off --config tinka/local/config.json
-node tinka/app/cli.mjs update status --config tinka/local/config.json
 ```
 
-`later` reminds again after 24 hours; it does not change the release-check interval.
-`auto` is this machine's explicit consent to install compatible updates before
-starting a stopped instance. A running board is left running, with the update
-deferred. Failed automatic installs are attempted once per release; `update now`
-explicitly retries. In a portable project, the newly installed app refreshes the
-managed Tinka section in `AGENTS.md` when it starts, for manual and automatic
-updates alike; review and commit that change with the pin. `off` disables automatic checks. `update check` explicitly
-refreshes release information without downloading or installing an app.
+- Bare `update` or `update now` checks online and updates straight to the **latest** release (as do `node tinka/setup.mjs` and `node /absolute/tinka-install.mjs --project /absolute/project`).
+- `update status` is read-only status; `update check` forces an immediate online check without installing; `update later` snoozes reminders for 24 hours.
+- `policy auto` installs compatible minor updates automatically (pausing for confirmation only if a major or migration boundary is crossed); `policy off` disables automatic checks and in-browser update prompts while still allowing manual CLI updates (`cli.mjs update [now]` or `setup.mjs`).
 
-Preferences/cache stay in ignored `tinka/local/updates.json`. Manual and dotfolder
-layouts retain their config locations and use `CONFIG_PATH.updates.json` beside
-each config, so different configs never silently share consent. No background
-service, daemon, model or registry is involved. Source checkouts do not perform
-automatic release checks.
+Preferences and check cache stay in ignored `tinka/local/updates.json` (or `CONFIG_PATH.updates.json`
+beside manual/dotfolder configs, so different configs never silently share consent).
+What is currently installed on this machine lives locally in ignored `tinka/app/package.json`
+and `tinka/app/INSTALLATION.json`, never in `tinka/project.json`. No background service,
+daemon, model or registry is involved.
 
-Automatic eligibility requires explicit published compatibility from the installed
-version, stable releases within the same app major, supported Node/platform and
-workspace/config schemas, and no migration. Version numbers alone grant nothing,
-including within 0.x.
+Releases bump the minor number and are shown as X.Y ("Tinka 1.12"); there are no patch
+releases. Machinery keeps X.Y.Z (`package.json`, `lib/update-compatibility.json`, the
+`vX.Y.Z` tag, and `tinka/app/INSTALLATION.json`), and X.Y inputs normalize to X.Y.0.
+Older releases with a non-zero patch number, such as 1.0.4, still display it.
+Compatibility checks validate `migration`, supported workspace/config `schemas`,
+`runtime`, and SHA-256 package digests; an app update never implicitly migrates
+workspace data.
 
-Releases are numbered X.Y and shown that way (Tinka 1.1); each release bumps the
-minor number, and there are no patch releases. Machinery keeps the full form
-(1.1.0 in `package.json`, the `v1.1.0` tag, `tinka/project.json`), and wherever
-you type a version, X.Y means X.Y.0. Older releases with a patch number, such as
-1.0.4, keep showing it.
+In the browser, `"↑ Tinka X.Y available"` appears quietly on a board's floating status
+line and on Home's live line (a pill on phones), opening a popover with **Update now**,
+**Later** (24 hours), and **Install compatible updates automatically** (`auto`). The
+board Inspector's **Tinka** section shows the installed version and policy (**Ask first** /
+**Automatic** / **Off** for `notify` / `auto` / `off`). Clicking **Update now**
+(`POST /api/update/install`) installs the latest release directly—with no `NOT_PRISTINE`
+browser block (an adjacent `.app.backup-*` copy is always saved), no stale-offer `--to`
+failure, and no extra `--major` flag gate when the user explicitly initiated the update.
 
-A new major version (for example 0.7.17 to 1.0) is offered, never refused for
-being major: the notice and `update status` say "Tinka 1.0 is available. This is
-a major update; ask the user before updating." and give the one command that
-installs it after the user agrees, `update now --major`. Plain `update now` and
-automatic updates never cross a major version; they show that notice instead.
-Every other check (declared starting versions, schemas, runtime, no migration,
-checksum and file baseline) still applies to a major update. The updater revalidates metadata against the checksum-verified
-package. Locally modified app files or an older installation receipt without file
-baselines require review. An ordinary app update never migrates workspace data.
+During an update, Tinka stages the verified archive into `.app.stage-*`, runs a pre-flight
+check *before* stopping the running server, broadcasts `event: updating` over `/api/events`
+SSE so all open browser tabs and Markdown editor iframes hold and retry writes cleanly
+without `"Reconnecting…"` flicker, drains and stops the old server cleanly (cleaning up
+stale dead `.pid.json` and foreground `serve` records within an 11s drain window), swaps
+`tinka/app` atomically (retaining `.app.backup-*`), rebinds the exact saved port (retrying
+up to 2s across `TIME_WAIT` without hopping ports), verifies `/api/health` (rolling back
+automatically to `.app.backup-*` on failure), reconnects `inbox --watch` automatically,
+and refreshes portable `tinka/setup.mjs`, `AGENTS.md` markers, and `TINKA.md` markers
+(stripping any legacy `version` key from `tinka/project.json` with zero routine `project.json`
+Git churn). Once pending saves flush and the swapped server answers, the **initiating tab
+reloads automatically** preserving canvas zoom, pan, round, and open item, while *other*
+open tabs or background CLI updates show the passive `"Tinka X.Y updated · Refresh"` prompt.
 
-`update now` deliberately replaces this app (including reviewed local changes),
-and may restart its verified owned instance. It uses the standalone installer's
-checksum, staging and backup path. A temporary health probe verifies a stopped
-candidate before acceptance; its original config bytes are restored after the
-probe. Failure restores the prior app/config and attempts to recover its running
-service. The project pin changes only after successful health verification; review
-and commit `tinka/project.json` yourself. No Git commit is created automatically.
-
-The browser says the same where Tinka already says "Live": on a board's floating
-status line and on Home's live line (a pill on phones). A compatible update is quiet
-grey text; its popover offers **Update now**, **Later** (24 hours, the same as
-`update later`) and **Install compatible updates automatically** (`update policy
-auto`). A major update has the accent and a dot and opens **Update to Tinka X?**,
-which starts on Later, so Enter never approves. The board Inspector's **Tinka**
-section shows the version and the policy as **Ask first** / **Automatic** / **Off**
-(notify / auto / off). Update now runs `update now --to X.Y.Z` (the exact release) (with `--major` after
-that yes) as a separate process: while Tinka restarts, the board stays visible,
-adding and undoing pause and changes wait, then **Tinka X is ready · Refresh**
-offers the usual Refresh. Nothing reloads by itself. The browser never installs
-when updates are Off, when the app copy has local changes or no file baseline, or
-when compatibility needs review; **Copy a request for your agent** is always there
-and is then the only route. A failed install shows its reason and Try again; the
-old app is restored as above. Commit `tinka/project.json` afterwards as usual.
-`TINKA_UPDATE_FEED=/absolute/folder` makes the updater read releases from a local
-folder of `scripts/package.mjs` outputs instead of GitHub, for offline mirrors and
-tests; every other check still applies.
-
-Existing installations receive these commands through a deliberate upgrade:
-
-```sh
-node tinka/setup.mjs --version X.Y
-```
-
-With no version argument, setup always restores its existing pin. `--version 1.1`
-means 1.1.0 for installers and setup helpers from 1.1 on; an older `setup.mjs`
-needs the full `--version 1.1.0`. Custom existing
-`setup.mjs` and `TINKA.md` are preserved. Older setup helpers can install the new
-feature but write receipts without file baselines. To enable future automatic
-replacement safely, review local app modifications, download the **current**
-`tinka-install.mjs` from the release page, and deliberately reinstall the current
-version with it:
-
-```sh
-node /absolute/tinka-install.mjs --install-dir /absolute/project/tinka/app \
-  --config /absolute/project/tinka/local/config.json --version X.Y
-```
-
-This also works when already on the latest version and preserves custom project
-instructions and setup helpers. Default policy remains notify. Keep one installed
-app copy per project when projects need independent upgrades; never share an app
-copy among configs you intend to update independently.
+`TINKA_UPDATE_FEED=/absolute/folder` makes the updater read releases from a local folder
+of `scripts/package.mjs` outputs instead of GitHub, for offline mirrors and tests; every
+other check still applies. Keep one installed app copy per project when projects need
+independent upgrades; never share an app copy among configs you intend to update independently.
 
 Config, boards, notes, logs, and PID state must stay outside the app directory. Existing version 0.1 configs remain fixed-port configurations; add `"projectLabel": "Your project"` and optionally `"portMode": "auto"`. The legacy `title` property remains accepted but project identity comes from `projectLabel`.
 
