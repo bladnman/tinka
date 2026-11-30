@@ -1865,8 +1865,12 @@ function mapShapes() {
   if (!graph?.snapshot) return { items: [], decorations: [], bounds: null };
   const ox = graph.origin?.x || 0, oy = graph.origin?.y || 0;
   const selected = graph.selection;
-  const items = graph.renderedPlacements().map(p => ({ x: p.x + ox, y: p.y + oy, width: p.width, height: p.height, selected: selected.has(p.id) }));
-  const decorations = (graph.snapshot.decorations || []).map(d => { try { const b = decorationBounds(d, graph.snapshot); return { type: d.type, color: d.color, x: (b.x || 0) + ox, y: (b.y || 0) + oy, width: b.width || 0, height: b.height || 0 }; } catch { return null; } }).filter(Boolean);
+  const overrides = graph.whiteboard?.effectiveOverrides();
+  const items = graph.renderedPlacements().map(p => {
+    const box = graph.whiteboard?.renderedPlacement(p) || p;
+    return { x: box.x + ox, y: box.y + oy, width: box.width, height: box.height, selected: selected.has(p.id) };
+  });
+  const decorations = (graph.snapshot.decorations || []).map(d => { try { const b = decorationBounds(d, graph.snapshot, overrides); return { type: d.type, color: d.color, x: (b.x || 0) + ox, y: (b.y || 0) + oy, width: b.width || 0, height: b.height || 0 }; } catch { return null; } }).filter(Boolean);
   const all = [...items, ...decorations].filter(r => Number.isFinite(r.x) && Number.isFinite(r.y));
   if (!all.length) return { items, decorations, bounds: null };
   const x = Math.min(...all.map(r => r.x)), y = Math.min(...all.map(r => r.y));

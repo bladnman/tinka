@@ -14,6 +14,7 @@ import {stackRank} from './stacking.js';
 import {snapBox, snapDisabled} from './snap-guides.js';
 import {isMacPlatform} from './reader-keys.js';
 import {canContain,containerDropLabel,containerFor,containerPlacementIds,expandContainerSelection,previewContainerMove,previewContainerLayout} from './containers.js';
+import {containerFlow} from './container-flow.js';
 import {containerLayouts,mountContainerLayout} from './container-layout.js';
 import {mountPresetScrub} from './preset-scrub.js';
 
@@ -80,6 +81,16 @@ const isAttachment = endpoint => !!(endpoint?.placementId || endpoint?.decoratio
 const pointOnly = point => ({x:point.x, y:point.y});
 // Key-order independent comparison of saved decoration state.
 const canonical = value => JSON.stringify(value, (key, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+function sameOverrideMaps(a, b) {
+  const sizeA = a?.size || 0, sizeB = b?.size || 0;
+  if (sizeA !== sizeB) return false;
+  if (!sizeA) return true;
+  for (const [id, valueA] of a) {
+    const valueB = b.get(id);
+    if (!valueB || canonical(valueA) !== canonical(valueB)) return false;
+  }
+  return true;
+}
 
 // The latest board still holds this decoration exactly as an action read it.
 export function decorationUnchanged(d) {
@@ -193,7 +204,8 @@ export function decorationMarkup(d, board, origin, selected=false, overrides, in
 
 export class Whiteboard {
   constructor(host) {
-    this.host=host; this.overrides=undefined; this.drag=null;
+    this.host=host; this.overrides=undefined; this.transientOverrides=undefined; this.autoOverrides=null;
+    this.heightCache=new Map(); this.fontsGeneration=0; this.drag=null;
     this.editor=null; this.drafts=new Map(); this.taskActivations=new WeakMap(); this.connectMode=false; this.pendingFrom=null;
     this.draftKey=`tinka/${host.config.workspaceId}/whiteboard-drafts/${host.snapshot.id}`;
     if(!host.hooks.viewOnly){
@@ -202,11 +214,17 @@ export class Whiteboard {
     }
   }
   mount() {
-    if (!document.querySelector('link[data-whiteboard-style]')) {
-      const link=document.createElement('link'); link.rel='stylesheet'; link.href='/app/whiteboard.css';
-      link.dataset.whiteboardStyle=''; document.head.append(link);
+    let styleLink=document.querySelector('link[data-whiteboard-style]');
+    if (!styleLink) {
+      styleLink=document.createElement('link'); styleLink.rel='stylesheet'; styleLink.href='/app/whiteboard.css';
+      styleLink.dataset.whiteboardStyle=''; document.head.append(styleLink);
       const format=document.createElement('link');format.rel='stylesheet';format.href='/app/text-format-controls.css';
       document.head.append(format);
+    }
+    if (!styleLink.sheet) styleLink.addEventListener('load',()=>this.refreshStylesLayout(),{once:true});
+    if (document.fonts) {
+      document.fonts.ready?.then(()=>this.refreshStylesLayout());
+      document.fonts.addEventListener?.('loadingdone',()=>this.refreshStylesLayout());
     }
     this.ports=document.createElement('div'); this.ports.className='whiteboard-ports';
     this.toolbar=document.createElement('div'); this.toolbar.className='whiteboard-toolbar';
@@ -309,8 +327,103 @@ export class Whiteboard {
     // The session owns the exact textarea value, native selection and focus.
     if(this.editor?.id!==d.id) this.host.reconcileChildren(el,fresh);
   }
+  isAutoText(d) { return d?.type==='text'&&!d.sticker&&d.textSizing==='auto'; }
+  draftTextFor(d) {
+    const held=this.drafts.get(d.id),draft=d.sticker||held?.nativeText&&d.type!=='text'?null:held;
+    return draft?{...d,text:draft.text}:d;
+  }
+  renderedDecoration(d) { return d?{...d,...this.autoOverrides?.decorations?.get(d.id)}:d; }
+  renderedPlacement(p) { return p?{...p,...this.autoOverrides?.placements?.get(p.id)}:p; }
+  renderedBoard(board=this.host.snapshot) {
+    const decos=this.autoOverrides?.decorations,places=this.autoOverrides?.placements;
+    if(!decos?.size&&!places?.size)return board;
+    return {
+      ...board,
+      decorations:decos?.size?(board.decorations||[]).map(d=>decos.has(d.id)?{...d,...decos.get(d.id)}:d):board.decorations,
+      placements:places?.size?(board.placements||[]).map(p=>places.has(p.id)?{...p,...places.get(p.id)}:p):board.placements,
+    };
+  }
+  effectiveOverrides(overrides) {
+    const auto=this.autoOverrides;
+    if(!auto?.decorations.size&&!auto?.placements.size)return overrides;
+    if(!overrides)return auto;
+    const decorations=new Map(auto.decorations);
+    for(const [id,patch] of overrides.decorations||[]) {
+      const base=decorations.get(id);
+      decorations.set(id,base?{...base,...patch}:patch);
+    }
+    const placements=new Map(auto.placements);
+    for(const [id,patch] of overrides.placements||[]) {
+      const base=placements.get(id);
+      placements.set(id,base?{...base,...patch}:patch);
+    }
+    return {decorations,placements};
+  }
+  clearAutoFit() {
+    this.autoOverrides=null;
+    this.overrides=this.effectiveOverrides(this.transientOverrides);
+  }
+  refreshAutoFit() {
+    const board=this.host.snapshot,decorations=board.decorations||[];
+    const nextDecorations=new Map(),nextPlacements=new Map();
+    const byId=new Map(decorations.map(d=>[d.id,d]));
+    const placementsById=new Map((board.placements||[]).map(p=>[p.id,p]));
+    let hasAutoChild=false;
+    for(const d of decorations) {
+      if(!this.isAutoText(d))continue;
+      if(this.editor?.id===d.id) {
+        const existing=this.autoOverrides?.decorations?.get(d.id);
+        if(existing?.height!==undefined)nextDecorations.set(d.id,{height:existing.height});
+        continue;
+      }
+      const height=this.measureTextHeight(this.draftTextFor(d));
+      if(height!==null&&height!==d.height) {
+        nextDecorations.set(d.id,{height});
+        hasAutoChild=true;
+      }
+    }
+    for(const parent of decorations) {
+      if(!parent.container?.children?.length)continue;
+      const children=parent.container.children;
+      const autoMember=children.some(ref=>typeof ref==='string'&&this.isAutoText(byId.get(ref)));
+      if(!hasAutoChild&&!autoMember)continue;
+      const members=children.map(ref=>{
+        if(typeof ref==='string'){const d=byId.get(ref);return d?{...d,...nextDecorations.get(d.id)}:null;}
+        const p=ref?.placementId?placementsById.get(ref.placementId):null;
+        return p&&!p.removedAt&&!p.deletedAt?p:null;
+      });
+      if(members.some(member=>!member))continue;
+      const {width,height,positions}=containerFlow(parent,members);
+      if(width!==parent.width||height!==parent.height)nextDecorations.set(parent.id,{...nextDecorations.get(parent.id),width,height});
+      for(const [index,ref] of children.entries()) {
+        const pos=positions[index],member=members[index];
+        if(pos.x===member.x&&pos.y===member.y)continue;
+        if(typeof ref==='string')nextDecorations.set(ref,{...nextDecorations.get(ref),x:pos.x,y:pos.y});
+        else if(ref?.placementId)nextPlacements.set(ref.placementId,{x:pos.x,y:pos.y});
+      }
+    }
+    const changed=!sameOverrideMaps(this.autoOverrides?.decorations,nextDecorations)||
+      !sameOverrideMaps(this.autoOverrides?.placements,nextPlacements);
+    this.autoOverrides=nextDecorations.size||nextPlacements.size?{decorations:nextDecorations,placements:nextPlacements}:null;
+    this.overrides=this.effectiveOverrides(this.transientOverrides);
+    return changed;
+  }
+  refreshStylesLayout() {
+    this.fontsGeneration++;
+    if(this.host.mode!=='canvas'||this.drag?.active)return;
+    const changed=this.refreshAutoFit();
+    if(changed)this.host.applyAutoTextLayout?.();
+    if(this.editor)this.previewEditorHeight(this.editor);
+  }
+  syncLayout(forceLayout=false) {
+    const changed=this.refreshAutoFit();
+    if((changed||forceLayout)&&this.host.mode==='canvas'&&!this.drag?.active)this.host.applyAutoTextLayout?.();
+    else this.host.syncGeometry();
+  }
   sync(overrides) {
-    this.overrides=overrides; this.reconcileSelection();
+    if(overrides!==this.overrides)this.transientOverrides=overrides;
+    this.overrides=this.effectiveOverrides(this.transientOverrides);
+    this.reconcileSelection();
     for(const d of this.host.snapshot.decorations)this.patch(d);
     if(this.recoverButton)this.recoverButton.hidden=!this.orphanDraft();
     this.renderPorts(); this.renderToolbar();
@@ -464,11 +577,12 @@ export class Whiteboard {
     let patch;
     if(action==='reverse') {
       if(d.type!=='line')return null;
-      const r=resolveLine(d,this.host.snapshot),from=d.to?structuredClone(d.to):pointOnly(r.to),to=d.from?structuredClone(d.from):pointOnly(r.from),g=resolveLine({...d,from,to},this.host.snapshot);
+      const board=this.renderedBoard();
+      const r=resolveLine(d,board),from=d.to?structuredClone(d.to):pointOnly(r.to),to=d.from?structuredClone(d.from):pointOnly(r.from),g=resolveLine({...d,from,to},board);
       return {from,to,...lineBox(g.from,g.to),...(d.bend!==undefined?{bend:-d.bend}:{})};
     }
     if(action==='route'&&value==='curved'&&d.route!=='curved'&&d.bend===undefined) {
-      const {from,to}=resolveLine(d,this.host.snapshot);
+      const {from,to}=resolveLine(d,this.renderedBoard());
       return {route:value,bend:defaultArrowBend(from,to)};
     }
     patch=action==='color'?{color:value}:action==='route'?{route:value}:action==='thickness'?{thickness:value}
@@ -671,7 +785,7 @@ export class Whiteboard {
         }
         session.previewingCaption=true;
         const entries=session.ids.map(id=>this.find(id)).filter(Boolean).map(d=>
-          [d.id,this.fitAutoText(d.id,{textSize:adjusted(d,next,delta)})]);
+          [d.id,{...this.renderedDecoration(d),...this.fitAutoText(d.id,{textSize:adjusted(d,next,delta)},{alwaysHeight:true})}]);
         this.host.syncGeometry({decorations:new Map(entries)});
       },
       commit:(next,{preset,delta})=>this.applyObjectFormat(session,'size',d=>preset??adjusted(d,next,delta),{finishAfterClose:true}),
@@ -837,14 +951,14 @@ export class Whiteboard {
     }
     const from=this.pendingFrom;this.pendingFrom=null;
     if(JSON.stringify(from)===JSON.stringify(endpoint)){this.renderPorts();return;}
-    const p=resolveEndpoint(from,this.host.snapshot),q=resolveEndpoint(endpoint,this.host.snapshot);
+    const p=resolveEndpoint(from,this.renderedBoard()),q=resolveEndpoint(endpoint,this.renderedBoard());
     await this.createLine({...lineBox(p,q),from,to:endpoint});
   }
   async save(id,patch,options,unchanged,extra) {
     this.host.decorationCommitting=true;
     const fitted=this.fitAutoText(id,patch),text=this.find(id);
     const operation={boardId:this.host.snapshot.id,decorationId:id,patch:fitted,...extra};
-    if(fitted!==patch&&text)this.syncDragGeometry(text,{...text,...fitted});
+    if(fitted!==patch&&text)this.syncDragGeometry(text,{...this.renderedDecoration(text),...fitted});
     try{await (unchanged?this.host.writeArrangement('updateDecoration',operation,unchanged):this.host.writeStructural('updateDecoration',operation,options));await this.host.refresh({saveReview:false});}
     catch(error){if(fitted!==patch)this.host.syncGeometry();throw error;}
     finally{this.host.decorationCommitting=false;this.host.hooks.liveReady?.();}
@@ -857,12 +971,19 @@ export class Whiteboard {
     if(height!==null&&height!==text.height)
       await this.save(id,{height},undefined,decorationUnchanged(text));
   }
-  fitAutoText(id,patch) {
-    if('height' in patch||!Object.keys(patch).some(key=>['text','textSize','textFace','textBorder','textPadding','textSizing'].includes(key)))return patch;
+  fitAutoText(id,patch,{alwaysHeight=false}={}) {
+    if('height' in patch||!Object.keys(patch).some(key=>['text','width','textSize','textFace','textBorder','textPadding','textSizing'].includes(key)))return patch;
     const text=this.find(id);
-    if(text?.type!=='text'||(patch.textSizing??text.textSizing)!=='auto')return patch;
+    if(text?.type!=='text'||text.sticker)return patch;
+    if((patch.textSizing??text.textSizing)!=='auto') {
+      if(patch.textSizing==='fixed'&&text.textSizing==='auto') {
+        const height=this.renderedDecoration(text).height;
+        return alwaysHeight||height!==text.height?{...patch,height}:patch;
+      }
+      return patch;
+    }
     const height=this.measureTextHeight({...text,...patch});
-    return height===null||height===text.height?patch:{...patch,height};
+    return height===null||(!alwaysHeight&&height===text.height)?patch:{...patch,height};
   }
   previewTextStyle(id,patch) {
     if(patch===null){
@@ -872,7 +993,7 @@ export class Whiteboard {
     const text=this.find(id);
     if(text?.type!=='text'||text.sticker)return;
     this.textStylePreview=id;
-    this.syncDragGeometry(text,{...text,...this.fitAutoText(id,patch)});
+    this.syncDragGeometry(text,{...this.renderedDecoration(text),...this.fitAutoText(id,patch,{alwaysHeight:true})});
   }
   previewEditorHeight(session) {
     const saved=this.find(session.id);
@@ -894,25 +1015,46 @@ export class Whiteboard {
       height=Math.min(100000,Math.max(20,height));
       if(height===session.previewHeight)return;
       session.previewHeight=height;
-      this.syncDragGeometry(saved,{...saved,height});
+      this.syncDragGeometry(saved,{...this.renderedDecoration(saved),height});
     });
   }
   measureTextHeight(text) {
     const element=document.querySelector(selector(text.id));
-    if(!element)return null;
+    const host=element?null:document.getElementById('world');
+    if(!element&&!host)return null;
+    const interactive=!this.host.hooks.viewOnly&&!this.drafts.get(text.id)?.error;
+    const styleLoaded=!!document.querySelector('link[data-whiteboard-style]')?.sheet;
+    const cacheKey=JSON.stringify([
+      text.text??'',text.width,text.textSize??'medium',text.textFace??'serif',
+      text.textPadding??null,text.textBorder?.style??null,text.textAlign??'left',
+      interactive,styleLoaded,this.fontsGeneration,
+    ]);
+    if(this.heightCache.has(cacheKey))return this.heightCache.get(cacheKey);
     // Use saved logical width, without a scrollbar or canvas zoom calculation.
     const sample=document.createElement('template');
-    sample.innerHTML=decorationMarkup(text,this.host.snapshot,{x:0,y:0});
+    sample.innerHTML=decorationMarkup(text,this.host.snapshot,{x:0,y:0},false,undefined,interactive);
     const box=sample.content.firstElementChild;
     const label=box.querySelector(':scope > [data-decoration-label]');
     box.removeAttribute('data-decoration');
     box.style.visibility='hidden';
     box.inert=true;
     Object.assign(label.style,{height:'auto',overflow:'hidden'});
-    element.after(box);
+    if(element)element.after(box);else host.append(box);
     const measured=parseFloat(getComputedStyle(label).height);
+    let height=Number.isFinite(measured)?Math.min(100000,Math.max(20,Math.ceil(measured))):null;
+    if(height!==null) {
+      box.style.height=`${height}px`;
+      label.style.height='';
+      label.style.overflow='';
+      if(label.scrollHeight>label.clientHeight&&label.clientWidth>=label.scrollWidth)
+        height=Math.min(100000,height+(label.scrollHeight-label.clientHeight));
+    }
     box.remove();
-    return Number.isFinite(measured)?Math.min(100000,Math.max(20,Math.ceil(measured))):null;
+    if(height!==null) {
+      if(this.heightCache.size>=500)this.heightCache.clear();
+      this.heightCache.set(cacheKey,height);
+    }
+    return height;
   }
   async createContainer(screen, selected=[]) {
     const board=this.host.snapshot;
@@ -961,7 +1103,8 @@ export class Whiteboard {
     for(const entry of entries) {
       if(entry.type!=='text'||entry.sticker)continue;
       const height=this.measureTextHeight(entry);
-      if(height>entry.height)fit.set(entry.id,{...entry,height});
+      if(height!==null&&(entry.textSizing==='auto'?height!==entry.height:height>entry.height))
+        fit.set(entry.id,{...entry,height});
     }
     return fit;
   }
@@ -1004,10 +1147,10 @@ export class Whiteboard {
       }
       return;
     }
-    const parent=this.find(id);
+    const parent=this.renderedDecoration(this.find(id));
     if(!parent?.container)return;
     // The size control may also have a queued change to the other dimension.
-    const geometry=previewContainerLayout(this.host.snapshot,parent,{gap:patch.gap,padding:patch.padding});
+    const geometry=previewContainerLayout(this.renderedBoard(),parent,{gap:patch.gap,padding:patch.padding});
     if(!geometry)return;
     this.layoutSpacingPreview={id,placements:geometry.originalPlacements};
     this.host.positionContainerCards(geometry.placements);
@@ -1036,7 +1179,7 @@ export class Whiteboard {
   }
   async createLine(patch) {
     const d={...patch,id:patch.id||crypto.randomUUID(),type:'line',text:patch.text||'',color:patch.color||'palette:sage',endArrow:patch.endArrow??true,route:patch.route||'curved'};
-    if(d.route==='curved'&&d.bend===undefined){const {from,to}=resolveLine(d,this.host.snapshot);d.bend=defaultArrowBend(from,to);}
+    if(d.route==='curved'&&d.bend===undefined){const {from,to}=resolveLine(d,this.renderedBoard());d.bend=defaultArrowBend(from,to);}
     await this.host.writeArrangement('createDecoration',{boardId:this.host.snapshot.id,decoration:d},endpointsUnchanged(d,this.host.snapshot));
     this.host.activeDecoration=d.id;this.connectMode=false;this.pendingFrom=null;this.hint.hidden=true;
     await this.host.refresh({saveReview:false});this.sync();
@@ -1064,7 +1207,7 @@ export class Whiteboard {
     const dialog=makeDialog('Recover unsaved text',`<p>This Text block is no longer on the board. Copy the draft to keep working.</p><label>Your text<textarea readonly>${esc(draft.text)}</textarea></label><button type="button" data-discard-text-draft>Discard draft</button>`);
     dialog.querySelector('[data-discard-text-draft]').onclick=()=>{
       if(this.drafts.get(id)===draft)this.drafts.delete(id);
-      this.persistDrafts();this.sync();
+      this.persistDrafts();this.syncLayout();
       dialog.querySelector('.workspace-close').click();
     };
   }
@@ -1176,7 +1319,7 @@ export class Whiteboard {
         operationId:prior?.text===text?prior.operationId:crypto.randomUUID(),pending:false,error:null});
       this.persistDrafts();
     }
-    this.host.syncGeometry();
+    this.syncLayout(session.previewHeight!==undefined);
     if(session.finishFocus&&this.host.activeDecoration===session.id)restoreFocus(document.querySelector(selector(session.id)));
     if(session.nextEdit)this.beginEdit(session.nextEdit.id,session.nextEdit.select);
     if(this.drafts.has(session.id))await this.saveDraft(session.id);
@@ -1188,7 +1331,8 @@ export class Whiteboard {
     document.querySelector(selector(session.id))?.classList.remove('whiteboard-editing');
     // A draft that predates this session is still recoverable after cancel.
     if(this.drafts.has(session.id)){const draft=this.drafts.get(session.id);draft.text=session.original;this.persistDrafts();}
-    this.host.syncGeometry();if(focus)restoreFocus(document.querySelector(selector(session.id)));
+    this.syncLayout(session.previewHeight!==undefined);
+    if(focus)restoreFocus(document.querySelector(selector(session.id)));
     this.host.drainGeometryRefresh();this.host.hooks.liveReady?.();
   }
   async saveDraft(id,{retry=false,reviewed=false}={}) {
@@ -1197,9 +1341,9 @@ export class Whiteboard {
       try { await this.host.refresh({saveReview:false}); }
       catch { toast('Could not read the latest text. Your draft is still here.');return; }
       if(this.drafts.get(id)!==draft||draft.pending)return;
-      if(draft.nativeText&&this.find(id)?.type!=='text'){this.sync();return;}
+      if(draft.nativeText&&this.find(id)?.type!=='text'){this.syncLayout();return;}
       const saved=this.find(id)?.text??'';
-      if(saved===draft.text){this.drafts.delete(id);this.persistDrafts();this.sync();return;}
+      if(saved===draft.text){this.drafts.delete(id);this.persistDrafts();this.syncLayout();return;}
       if((saved!==draft.original||draft.conflict||!draft.source)&&!reviewed) {
         makeDialog('Review changed text',`<p>${!draft.source ? 'This draft has no saved conflict facts. Review the current text before saving.' : saved!==draft.original ? "This object's saved text changed elsewhere. Review both versions before saving." : "This object's arrangement changed elsewhere. Review its current board before saving this text."}</p><label>Saved text<textarea readonly>${esc(saved)}</textarea></label><label>Your text<textarea name="text">${esc(draft.text)}</textarea></label><button type="submit" class="workspace-primary">Save reviewed text</button>`,async values=>{
           draft.text=String(values.get('text')??'');draft.original=saved;draft.source=this.host.client.captureStructural('updateDecoration',{boardId:this.host.snapshot.id,decorationId:id,patch:{text:''}},this.host.structuralSource());draft.operationId=crypto.randomUUID();draft.error=null;draft.conflict=false;
@@ -1209,15 +1353,16 @@ export class Whiteboard {
       }
     }
     const d=this.find(id), nativeText=draft.nativeText||d?.type==='text';
-    if(nativeText&&d?.type!=='text'){this.sync();return;}
+    if(nativeText&&d?.type!=='text'){this.syncLayout();return;}
     if(nativeText&&(d.text??'')!==draft.original){
-      draft.error='Text changed elsewhere. Review before retrying.';draft.conflict=true;this.persistDrafts();this.sync();return;
+      draft.error='Text changed elsewhere. Review before retrying.';draft.conflict=true;this.persistDrafts();this.syncLayout();return;
     }
     const source=draft.source || {revision:-1};
-    draft.pending=true;draft.error=null;this.persistDrafts();this.sync();
+    draft.pending=true;draft.error=null;this.persistDrafts();this.syncLayout();
+    let previewedMove=false;
     try {
       const patch=this.fitAutoText(id,{text:draft.text});
-      if(patch.height!==undefined)this.syncDragGeometry(d,{...d,...patch});
+      if(patch.height!==undefined){previewedMove=true;this.syncDragGeometry(d,{...this.renderedDecoration(d),...patch});}
       await this.host.writeStructural('updateDecoration',{boardId:this.host.snapshot.id,decorationId:id,patch},{operationId:draft.operationId},source);
       if(this.find(id))Object.assign(this.find(id),patch);
       if(this.drafts.get(id)===draft)this.drafts.delete(id);
@@ -1229,7 +1374,7 @@ export class Whiteboard {
         if(this.find(id)?.type!=='text')toast('Open Inspector → Edit to recover your unsaved text.');
       }
     }
-    finally{draft.pending=false;this.persistDrafts();this.host.syncGeometry();this.host.hooks.liveReady?.();}
+    finally{draft.pending=false;this.persistDrafts();this.syncLayout(previewedMove);this.host.hooks.liveReady?.();}
   }
   // Where a dragged arrow end would attach: an exact port within reach first,
   // else the smallest target under (or just outside) the pointer, on its nearest side.
@@ -1288,11 +1433,13 @@ export class Whiteboard {
     }
     const point=this.host.canvasPoint({x:e.clientX,y:e.clientY});
     if(port) {
-      const ref=JSON.parse(port.dataset.port),from=this.pendingFrom||ref,p=resolveEndpoint(from,this.host.snapshot);
+      const ref=JSON.parse(port.dataset.port),from=this.pendingFrom||ref,p=resolveEndpoint(from,this.renderedBoard());
       d={id:crypto.randomUUID(),type:'line',text:'',color:'palette:sage',endArrow:true,route:'curved',...lineBox(p,p),from,to:pointOnly(p)};
       this.drag={d,creating:true,endpoint:'to',port:ref,choosing:!!this.pendingFrom};
     } else {
-      this.select(d.id);this.drag={d:structuredClone(d),endpoint,resize,bending,rotating};
+      this.select(d.id);
+      const box=this.renderedDecoration(d);
+      this.drag={d:structuredClone(d),box:structuredClone(box),endpoint,resize,bending,rotating};
     }
     Object.assign(this.drag,{pointerId:e.pointerId,x:e.clientX,y:e.clientY,point,active:false,zoom:this.host.hooks.zoom()});
     this.host.decorationGesture=true;this.host.updateHistoryControls();e.preventDefault();e.stopImmediatePropagation();
@@ -1301,29 +1448,29 @@ export class Whiteboard {
     const g=this.drag;if(!g||e.pointerId!==g.pointerId)return;
     if(!g.active&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<5)return;
     g.active=true;e.preventDefault();e.stopImmediatePropagation();
-    const dx=(e.clientX-g.x)/g.zoom,dy=(e.clientY-g.y)/g.zoom,d=g.d;
+    const dx=(e.clientX-g.x)/g.zoom,dy=(e.clientY-g.y)/g.zoom,d=g.d,startBox=g.box||d,board=this.renderedBoard();
     if(g.rotating) {
       const point=this.host.canvasPoint({x:e.clientX,y:e.clientY});
-      const turn=(d.rotation||0)+stickerDirection(point,d)-stickerDirection(g.point,d);
+      const turn=(d.rotation||0)+stickerDirection(point,startBox)-stickerDirection(g.point,startBox);
       const rotation=stickerAngle(e.shiftKey?Math.round(turn/15)*15:turn);
-      g.next={...d,rotation};
+      g.next={...startBox,rotation};
       this.hint.hidden=false;this.hint.textContent=`${rotation}°`;
     } else if(g.endpoint) {
-      const p=this.host.canvasPoint({x:e.clientX,y:e.clientY}),hit=this.snapAt(p),snap=hit?.endpoint,r=resolveLine(d,this.host.snapshot);
+      const p=this.host.canvasPoint({x:e.clientX,y:e.clientY}),hit=this.snapAt(p),snap=hit?.endpoint,r=resolveLine(d,board);
       g.snap=hit;this.highlight(hit?.ref);
       const from=g.endpoint==='from'?snap||p:d.from||pointOnly(r.from),to=g.endpoint==='to'?snap||p:d.to||pointOnly(r.to);
-      g.next={...d,from,to};const geometry=resolveLine(g.next,this.host.snapshot);Object.assign(g.next,lineBox(geometry.from,geometry.to));
+      g.next={...d,from,to};const geometry=resolveLine(g.next,board);Object.assign(g.next,lineBox(geometry.from,geometry.to));
       if(g.creating)g.next.bend=defaultArrowBend(geometry.from,geometry.to);
       this.hint.hidden=false;this.hint.textContent=snap?`Release to attach to ${this.name(snap)} (${snap.side})`:'Release to leave this end free.';
     } else if(g.bending) {
-      const resolved=resolveLine(d,this.host.snapshot);
+      const resolved=resolveLine(d,board);
       const point=linePath(resolved,d.route,d.bend).bendPoint;
       g.next={...d,bend:arrowBendAt(resolved,{x:point.x+dx,y:point.y+dy})};
     } else if(d.type==='line') {
       if(isAttachment(d.from)||isAttachment(d.to)) {
         g.blocked=true;this.hint.hidden=false;this.hint.textContent='Drag an endpoint to move or detach it.';return;
       }
-      const r=resolveLine(d,this.host.snapshot),from={x:Math.round(r.from.x+dx),y:Math.round(r.from.y+dy)},to={x:Math.round(r.to.x+dx),y:Math.round(r.to.y+dy)};
+      const r=resolveLine(d,board),from={x:Math.round(r.from.x+dx),y:Math.round(r.from.y+dy)},to={x:Math.round(r.to.x+dx),y:Math.round(r.to.y+dy)};
       g.next={...d,...lineBox(from,to),from,to};
     } else {
       // Smart guides: edges and centres snap to other objects (⌘/Ctrl held turns it off).
@@ -1331,19 +1478,25 @@ export class Whiteboard {
       const proportional=!!(g.resize?.length===2&&(d.sticker||e.shiftKey));
       if(!g.creating&&!proportional&&!snapDisabled(e,isMacPlatform())) {
         g.snapTargets||=this.host.snapTargets(new Set(containerPlacementIds(d.container)),new Set(expandContainerSelection(this.host.snapshot.decorations,[d.id])));
-        const proposed=g.resize?resizeDecoration(d,g.resize,dx,dy,false):{...d,x:d.x+dx,y:d.y+dy};
+        const proposed=g.resize?resizeDecoration(startBox,g.resize,dx,dy,false):{...startBox,x:startBox.x+dx,y:startBox.y+dy};
         const r=snapBox(proposed,g.snapTargets,6/g.zoom,{resize:g.resize||false});
         sx+=r.dx;sy+=r.dy;this.host.showGuides(r.guides);
       } else this.host.showGuides([]);
       const geometry=g.resize
-        ? resizeDecoration(d,g.resize,Math.round(sx),Math.round(sy),proportional)
-        : {x:Math.round(d.x+sx),y:Math.round(d.y+sy)};
-      g.next={...d,...geometry};
-      if(g.resize&&d.textSizing==='auto'&&(geometry.width!==d.width||geometry.height!==d.height))g.next.textSizing='fixed';
+        ? resizeDecoration(startBox,g.resize,Math.round(sx),Math.round(sy),proportional)
+        : {x:Math.round(startBox.x+sx),y:Math.round(startBox.y+sy)};
+      const horizontalAutoText=!!(g.resize&&!/[ns]/.test(g.resize)&&this.isAutoText(d));
+      if(horizontalAutoText) {
+        const height=this.measureTextHeight({...startBox,...geometry});
+        if(height!==null)geometry.height=height;
+      }
+      g.next={...startBox,...geometry};
+      if(g.resize&&!horizontalAutoText&&d.textSizing==='auto'&&(geometry.width!==startBox.width||geometry.height!==startBox.height))
+        g.next.textSizing='fixed';
     }
     if(g.creating) {
       const old=document.querySelector(selector(d.id));
-      if(old)old.remove();document.getElementById('world').insertAdjacentHTML('beforeend',decorationMarkup(g.next,this.host.snapshot,this.host.origin,true));
+      if(old)old.remove();document.getElementById('world').insertAdjacentHTML('beforeend',decorationMarkup(g.next,this.host.snapshot,this.host.origin,true,this.overrides));
     }
     this.syncDragGeometry(d,g.next);
     if(!g.endpoint&&!g.resize&&!g.creating&&!g.bending&&!g.rotating){
@@ -1362,7 +1515,8 @@ export class Whiteboard {
     return {member,inside,source,hit:this.host.containerDragTarget(member,screen,allowed)};
   }
   syncDragGeometry(previous,next) {
-    const overrides=previewContainerMove(this.host.snapshot,previous,next||previous);
+    const base=this.renderedDecoration(previous);
+    const overrides=previewContainerMove(this.renderedBoard(),base,next||base);
     this.host.positionContainerCards(overrides.placements);
     this.host.syncGeometry(next?overrides:undefined);
   }
@@ -1399,7 +1553,21 @@ export class Whiteboard {
       else if(done.bending)await this.save(done.d.id,{bend:done.next.bend},undefined,decorationUnchanged(done.d));
       else if(drop?.source||drop?.hit&&!drop.hit.blocked)await this.host.transferContainerMember(drop.member,drop.source,drop.hit,done.next);
       // A dragged drop may come forward (the store's drop rule); a resize never reorders.
-      else {const {id,...patch}=done.next;await this.save(id,patch,undefined,decorationUnchanged(done.d),done.resize?undefined:{restack:'drop'});}
+      else {
+        const startBox=done.box||done.d;
+        let patch;
+        if(done.resize){
+          patch={x:done.next.x,y:done.next.y,width:done.next.width,height:done.next.height,
+            ...(done.next.textSizing!==done.d.textSizing?{textSizing:done.next.textSizing}:{})};
+          if(patch.x===startBox.x&&patch.y===startBox.y&&patch.width===startBox.width&&patch.height===startBox.height&&!('textSizing' in patch))patch=null;
+        }else if(done.d.type==='line'){
+          const {id,...rest}=done.next;patch=rest;
+        }else{
+          patch={x:done.next.x,y:done.next.y};
+          if(patch.x===startBox.x&&patch.y===startBox.y)patch=null;
+        }
+        if(patch)await this.save(done.d.id,patch,undefined,decorationUnchanged(done.d),done.resize?undefined:{restack:'drop'});
+      }
     } catch(error){if(done.creating)document.querySelector(selector(done.d.id))?.remove();showFailure(error);this.host.rebuild();}
     finally{this.host.decorationCommitting=false;this.host.hooks.liveReady?.();this.host.drainGeometryRefresh();}
   }
@@ -1424,14 +1592,15 @@ export class Whiteboard {
     if(e.repeat||this.host.commandBusy()||this.host.decorationCommitting)return true;
     const d=this.find(handle.closest('[data-decoration]')?.dataset.decoration);
     if(d?.type!=='line')return true;
-    const geometry=resolveLine(d,this.host.snapshot),step=e.shiftKey?10:1;
+    const board=this.renderedBoard();
+    const geometry=resolveLine(d,board),step=e.shiftKey?10:1;
     const shifted=point=>({x:point.x+(direction?.[0]||0)*step,y:point.y+(direction?.[1]||0)*step});
     let patch;
     if(endpoint){
       if(detach&&!isAttachment(d[endpoint]))return true;
       const from=endpoint==='from'?shifted(geometry.from):d.from||pointOnly(geometry.from);
       const to=endpoint==='to'?shifted(geometry.to):d.to||pointOnly(geometry.to);
-      const next=resolveLine({...d,from,to},this.host.snapshot);
+      const next=resolveLine({...d,from,to},board);
       patch={from,to,...lineBox(next.from,next.to)};
     }else{
       const {bendPoint}=linePath(geometry,d.route,d.bend);

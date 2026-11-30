@@ -8,8 +8,8 @@ export function hasVotes(votes){const t=voteTotals(votes);return t.yes+t.no+t.ab
 const capital=s=>s[0].toUpperCase()+s.slice(1);
 // Local identity is self-reported. Drafts, conversations and ballots are separate.
 export class FeedbackController {
-  constructor({client,getBoard,getOrigin=()=>({x:0,y:0}),screenToCanvas,refresh=async()=>{},getMode=()=> 'canvas',onPointMode=()=>{},onCommitted=()=>{}}){
-    Object.assign(this,{client,getBoard,getOrigin,screenToCanvas,refresh,getMode,onPointMode,onCommitted});
+  constructor({client,getBoard,getRenderedBoard=()=>getBoard(),getOverrides=()=>undefined,getOrigin=()=>({x:0,y:0}),screenToCanvas,refresh=async()=>{},getMode=()=> 'canvas',onPointMode=()=>{},onCommitted=()=>{}}){
+    Object.assign(this,{client,getBoard,getRenderedBoard,getOverrides,getOrigin,screenToCanvas,refresh,getMode,onPointMode,onCommitted});
     this.threads=[];this.visible=false;this.pinsVisible=true;this.onlyUnresolved=false;this.itemId=null;this.request=0;this.mode='board';this.voting=new Set();this.annotationActions=new Map();this.drafts=new Map();
     this.actorKey=`tinka/${client.config.workspaceId}/feedback-actor`;this.draftStore=`tinka/${client.config.workspaceId}/conversation-drafts`;
     try{this.actor=JSON.parse(localStorage.getItem(this.actorKey));}catch{}
@@ -49,7 +49,7 @@ export class FeedbackController {
       e.preventDefault();e.stopImmediatePropagation();
       const point=this.screenToCanvas({x:e.clientX,y:e.clientY}),placement=e.target.closest('[data-placement]')?.dataset.placement,decoration=e.target.closest('[data-decoration]')?.dataset.decoration;
       const itemId=placement?this.getBoard().placements.find(p=>p.id===placement)?.itemId:undefined;
-      const anchor=pointAnchorAt(point,this.getBoard(),placement?{placementId:placement}:decoration?{decorationId:decoration}:{});
+      const anchor=pointAnchorAt(point,this.getRenderedBoard(),placement?{placementId:placement}:decoration?{decorationId:decoration}:{});
       this.pointClick={until:Date.now()+700,x:e.clientX,y:e.clientY};this.endPoint();this.compose({itemId,anchor});
     };
     this.clickHandler=e=>{if(this.pointClick&&Date.now()<this.pointClick.until&&Math.hypot(e.clientX-this.pointClick.x,e.clientY-this.pointClick.y)<6&&this.viewport.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();this.pointClick=null;}};
@@ -173,7 +173,7 @@ export class FeedbackController {
   }
   highlightOnText(itemId,anchor,options={}){return this.annotationAction('addHighlight',itemId,{anchor},options);}
   removeHighlight(itemId,highlightId,options={}){return this.annotationAction('removeHighlight',itemId,{highlightId},options);}
-  syncPins(overrides){
+  syncPins(overrides = this.getOverrides()){
     if(!this.layer||!this.world)return;
     // The Comment tool's pin layer (.comment-pins, from the board) replaces these numbered pins.
     if(document.querySelector('.comment-pins')){this.layer.hidden=true;this.layer.replaceChildren();return;}

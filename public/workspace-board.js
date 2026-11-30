@@ -416,6 +416,8 @@ export class WorkspaceBoard {
     }
     document.addEventListener("focusout", () => queueMicrotask(() => { this.drainGeometryRefresh(); this.hooks.liveReady?.(); }));
     this.feedback = new FeedbackController({client:this.client,getBoard:()=>this.snapshot,
+      getRenderedBoard:()=>this.whiteboard?.renderedBoard() || this.snapshot,
+      getOverrides:()=>this.whiteboard?.overrides,
       getOrigin:()=>this.origin,screenToCanvas:point=>this.canvasPoint(point),
       getMode:()=>this.mode,refresh:()=>this.refresh({saveReview:false})});
     this.feedback.mount({toolbar:bar,world:$("world"),viewport:$("viewport")});
@@ -706,10 +708,43 @@ export class WorkspaceBoard {
   }
   syncGeometry(overrides) {
     this.whiteboard?.sync(overrides);
+    const effective = this.whiteboard?.overrides ?? overrides;
+    if (!this.pointerGesture && !this.moveCommitting) this.syncContainerCards(effective);
     // The comment layer goes back into the world first, so feedback.js sees it and
     // leaves the old numbered pins off.
-    this.commentPins?.sync(overrides);
-    this.feedback?.sync(overrides);
+    this.commentPins?.sync(effective);
+    this.feedback?.sync(effective);
+  }
+  updateWorldBounds(concepts = this.hooks.concepts()) {
+    const world = $("world");
+    if (this.mode !== "canvas") {
+      world.style.width = "";
+      world.style.height = "";
+      return;
+    }
+    const overrides = this.whiteboard?.effectiveOverrides();
+    const p = concepts.map(c => this.whiteboard?.renderedPlacement(c.placement) || c.placement);
+    const d = (this.snapshot.decorations || []).map(d => decorationBounds(d,this.snapshot,overrides));
+    world.style.width =
+      Math.max(
+        800,
+        ...p.map((p) => p.x + p.width + this.origin.x + 70),
+        ...d.map((d) => (d.x || 0) + (d.width || 300) + this.origin.x + 70),
+      ) + "px";
+    world.style.height =
+      Math.max(
+        600,
+        ...p.map((p) => p.y + p.height + this.origin.y + 70),
+        ...d.map((d) => (d.y || 0) + (d.height || 80) + this.origin.y + 70),
+      ) + "px";
+  }
+  applyAutoTextLayout() {
+    if (this.mode !== "canvas") return;
+    this.syncContainerCards();
+    this.updateWorldBounds();
+    this.hooks.layout();
+    this.syncGeometry(this.whiteboard?.transientOverrides);
+    if (this.hooks.viewOnly) this.hooks.fit?.("board");
   }
   containerCanvasContains(point) {
     const viewport=$("viewport").getBoundingClientRect();
@@ -717,7 +752,7 @@ export class WorkspaceBoard {
   }
   containerDragTarget(member, screen, allowed) {
     if (!this.containerCanvasContains(screen)) return null;
-    const hit=containerDropAt(this.snapshot,member,this.canvasPoint(screen));
+    const hit=containerDropAt(this.whiteboard?.renderedBoard() || this.snapshot,member,this.canvasPoint(screen));
     return hit&&{...hit,blocked:!allowed};
   }
   showContainerDrop(hit) {
@@ -737,11 +772,32 @@ export class WorkspaceBoard {
       width:`${vertical?thickness:length}px`,height:`${vertical?length:thickness}px`});
     world.append(marker);
   }
+  syncContainerCards(overrides = this.whiteboard?.overrides) {
+    if (this.mode !== "canvas") return;
+    const placementsById = new Map((this.snapshot.placements || []).map(p => [p.id, p]));
+    const overridePlacements = overrides?.placements;
+    const autoPlacements = this.whiteboard?.autoOverrides?.placements;
+    const positions = new Map();
+    for (const d of this.snapshot.decorations || []) {
+      if (!d.container?.children?.length) continue;
+      for (const ref of d.container.children) {
+        if (!ref?.placementId) continue;
+        const p = placementsById.get(ref.placementId);
+        if (!p) continue;
+        const pos = overridePlacements?.get(p.id) || autoPlacements?.get(p.id) || p;
+        positions.set(p.id, { x: pos.x ?? p.x, y: pos.y ?? p.y });
+      }
+    }
+    if (positions.size) this.positionContainerCards(positions);
+  }
   positionContainerCards(placements) {
     const world=$("world");
     for(const [id,box] of placements) {
       const card=world.querySelector(`[data-placement="${CSS.escape(id)}"]`);
-      if(card)Object.assign(card.style,{left:`${box.x+this.origin.x}px`,top:`${box.y+this.origin.y}px`});
+      if(!card)continue;
+      const left=`${box.x+this.origin.x}px`, top=`${box.y+this.origin.y}px`;
+      if(card.style.left!==left)card.style.left=left;
+      if(card.style.top!==top)card.style.top=top;
     }
   }
   async transferContainerMember(member, source, hit, position) {
@@ -1265,9 +1321,10 @@ export class WorkspaceBoard {
     const viewport = $("viewport").getBoundingClientRect();
     const top = this.canvasPoint({x:viewport.left + 24,y:viewport.top + 24});
     const bottom = this.canvasPoint({x:viewport.right - 24,y:viewport.bottom - 24});
-    const occupied = this.snapshot.placements.filter(p => !p.removedAt && !p.deletedAt && !p.archivedAt);
+    const occupied = this.snapshot.placements.filter(p => !p.removedAt && !p.deletedAt && !p.archivedAt)
+      .map(p => this.whiteboard?.renderedPlacement(p) || p);
     if (clipboard.decorations?.length)
-      occupied.push(...this.snapshot.decorations.map(d => decorationBounds(d,this.snapshot)));
+      occupied.push(...this.snapshot.decorations.map(d => decorationBounds(d,this.snapshot,this.whiteboard?.effectiveOverrides())));
     const free = point => !occupied.some(p => point.x < p.x + p.width + 16 && point.x + width + 16 > p.x &&
       point.y < p.y + p.height + 16 && point.y + height + 16 > p.y);
     const center = {x:Math.round((top.x + bottom.x - width) / 2),y:Math.round((top.y + bottom.y - height) / 2)};
@@ -1355,9 +1412,10 @@ export class WorkspaceBoard {
           this.setMixedGroup(drawingIds);
           this.syncSelection(); this.selectionMenu();
         } else if (drawingIds.length) this.whiteboard?.selectDecorations(drawingIds);
-        const positions = this.snapshot.placements.filter(p => this.selection.has(p.id));
+        const positions = this.snapshot.placements.filter(p => this.selection.has(p.id))
+          .map(p => this.whiteboard?.renderedPlacement(p) || p);
         const ids = new Set(drawingIds);
-        positions.push(...this.snapshot.decorations.filter(d => ids.has(d.id)).map(d => decorationBounds(d,this.snapshot)));
+        positions.push(...this.snapshot.decorations.filter(d => ids.has(d.id)).map(d => decorationBounds(d,this.snapshot,this.whiteboard?.effectiveOverrides())));
         this.hooks.revealPlacements?.(positions);
       }});
       const count = result.placementIds.length + drawingIds.length;
@@ -1444,9 +1502,11 @@ export class WorkspaceBoard {
     if (!versionCard) this.whiteboard?.reconcileSelection();
     const world = $("world");
     if (this.mode === "canvas" && !versionCard) {
+      this.whiteboard?.refreshAutoFit();
+      const overrides = this.whiteboard?.effectiveOverrides();
       const entries = [
-          ...concepts.map((c) => c.placement),
-          ...(this.snapshot.decorations || []).map(d => decorationBounds(d,this.snapshot)),
+          ...concepts.map((c) => this.whiteboard?.renderedPlacement(c.placement) || c.placement),
+          ...(this.snapshot.decorations || []).map(d => decorationBounds(d,this.snapshot,overrides)),
         ],
         origin = {
           x: 70 - Math.min(0, ...entries.map((e) => e.x || 0)),
@@ -1458,7 +1518,7 @@ export class WorkspaceBoard {
           origin.y - this.origin.y,
         );
       this.origin = origin;
-    }
+    } else if (!versionCard) this.whiteboard?.clearAutoFit();
     // Keep the URL stamped by live content updates when its source is unchanged.
     // Cards and drawn elements paint in the board's one shared stacking order.
     const stackRank = this.mode === "canvas" ? stackRanks(this.snapshot, {fresh:true}) : null;
@@ -1522,8 +1582,9 @@ export class WorkspaceBoard {
         : item.content?.text ? `<div class="workspace-document-preview">${esc(item.content.text.slice(0,2400))}</div>`
         : `<span class="workspace-title-art">${esc(item.preview?.text || item.title)}</span>`;
       const paper = paperVariables(p.presentation?.paper, theme => boardSurfaces(this.snapshot, theme, surfacePoints(p))[0]);
+      const pos = this.mode === "canvas" ? (this.whiteboard?.renderedPlacement(p) || p) : p;
       const dimensions = this.mode === "canvas"
-        ? `left:${p.x + this.origin.x}px;top:${p.y + this.origin.y}px;width:${p.width}px;height:${p.height}px;z-index:${stackRank?.get(stackRef("placement", p.id)) || 1};`
+        ? `left:${pos.x + this.origin.x}px;top:${pos.y + this.origin.y}px;width:${p.width}px;height:${p.height}px;z-index:${stackRank?.get(stackRef("placement", p.id)) || 1};`
         : panel || icon ? `width:${p.width}px;height:${p.height}px;` : "";
       return `<article tabindex="-1" class="workspace-card ${panel ? "workspace-panel" : icon ? "workspace-icon" : "workspace-compact"} ${selected ? "selected" : ""} ${selected && this.selection.size === 1 ? "solo" : ""} ${boardTile ? "workspace-board-tile" : ""} ${placeOnly ? "workspace-place-only" : ""} ${this.revealFlash === p.id ? "navigator-revealed" : ""} ${this.pulsePlacement === p.id ? "return-pulse" : ""}" data-key="${esc(c.key)}" data-placement="${esc(p.id)}" data-build-state="${esc(item.build?.state || "ready")}"${paper ? " data-custom-paper" : ""} style="${dimensions}${paper}--panel-viewport-width:${viewport.width}px;--panel-viewport-height:${viewport.height}px;">${select}${more}<div class="workspace-card-body">${icon ? `<button type="button" class="workspace-icon-entry" ${unavailable ? "disabled" : ""} data-open="${esc(c.key)}" aria-label="Open ${esc(item.title)}"><span aria-hidden="true">${item.childBoardId ? "▱" : item.content?.kind === "image" ? "▧" : item.content?.kind === "html" ? "▤" : "◇"}</span><strong>${esc(item.title)}</strong></button>` : `<div class="workspace-card-preview ${panel ? "workspace-panel-preview" : ""} ${live ? "workspace-live-preview" : ""} ${excerpt ? "workspace-document-excerpt-preview" : ""}" ${live && !documentContent || panel ? `data-preview-width="${viewport.width}" data-preview-height="${viewport.height}"` : ""}>${visual}<button type="button" class="workspace-preview-launch" ${unavailable ? "disabled" : ""} data-open="${esc(c.key)}" aria-label="${placeOnly ? "Open board" : "Open"} ${esc(item.title)}"><span>${placeOnly ? 'Open board <kbd aria-hidden="true">↵</kbd>' : `Open ${esc(item.title)} ↗`}</span></button></div>${!panel ? `<div class="workspace-card-copy"><div class="workspace-compact-meta">${tileNumber ? `<span class="workspace-concept-number">${esc(tileNumber)}</span>` : ""}${unavailable ? `<span class="workspace-build-label">${item.build.state === "building" ? "In progress" : "Reserved"}</span>` : ""}</div><h3><button type="button" ${unavailable ? "disabled" : ""} data-open="${esc(c.key)}">${esc(item.title)}</button></h3>${item.description ? `<p>${esc(item.description)}</p>` : ""}${item.question ? `<p class="workspace-question">${esc(item.question)}</p>` : ""}${item.childBoardId && item.content ? `<button type="button" class="workspace-child" data-child-board="${esc(item.childBoardId)}">Open board ↗</button>` : ""}</div>` : ""}`}</div>${footer}${toolbar}${this.mode === "canvas" && !this.hooks.viewOnly ? tileResizeEdges : ""}</article>`;
     };
@@ -1552,25 +1613,7 @@ export class WorkspaceBoard {
     this.reconcile(world, `${this.mode === "canvas" ? this.decorations() : ""}${this.mode === "grid" ? grid || '<p class="workspace-empty">Nothing here yet. Add an idea or clear a filter.</p>' : `<div class="workspace-cards">${canvasEmpty ? '<p class="workspace-empty">Nothing here yet. Add an idea or clear a filter.</p>' : cards}</div>`}`);
     // A card being edited in place keeps its editing state across re-renders.
     if (this.documentEditing) import("./board-document.js").then(m => m.reapplyEditing(this)).catch(() => {});
-    if (this.mode === "canvas") {
-      const p = concepts.map((c) => c.placement),
-        d = (this.snapshot.decorations || []).map(d => decorationBounds(d,this.snapshot));
-      world.style.width =
-        Math.max(
-          800,
-          ...p.map((p) => p.x + p.width + this.origin.x + 70),
-          ...d.map((d) => (d.x || 0) + (d.width || 300) + this.origin.x + 70),
-        ) + "px";
-      world.style.height =
-        Math.max(
-          600,
-          ...p.map((p) => p.y + p.height + this.origin.y + 70),
-          ...d.map((d) => (d.y || 0) + (d.height || 80) + this.origin.y + 70),
-        ) + "px";
-    } else {
-      world.style.width = "";
-      world.style.height = "";
-    }
+    this.updateWorldBounds(concepts);
     const bg = this.snapshot.background || {};
     this.boardColorSync?.();
     const canvas = $("viewport");
@@ -2359,10 +2402,11 @@ export class WorkspaceBoard {
     const restore = gesture => {
       if (gesture.copy) return;
       for (const {element,p} of gesture.entries) {
+        const box = this.whiteboard?.renderedPlacement(p) || p;
         element.classList.remove("workspace-dragging");
         Object.assign(element.style, {
-          left: `${p.x + this.origin.x}px`, top: `${p.y + this.origin.y}px`,
-          width: `${p.width}px`, height: `${p.height}px`,
+          left: `${box.x + this.origin.x}px`, top: `${box.y + this.origin.y}px`,
+          width: `${box.width}px`, height: `${box.height}px`,
         });
       }
       this.syncGeometry();
@@ -2410,7 +2454,8 @@ export class WorkspaceBoard {
       }
       const template = document.createElement("template");
       for (const drawing of gesture.decorations) {
-        template.innerHTML = decorationMarkup({...drawing,id:`copy-${crypto.randomUUID()}`},this.snapshot,this.origin);
+        const rendered = this.whiteboard?.renderedDecoration(drawing) || drawing;
+        template.innerHTML = decorationMarkup({...rendered,id:`copy-${crypto.randomUUID()}`},this.snapshot,this.origin,false,this.whiteboard?.effectiveOverrides());
         const ghost = template.content.firstElementChild;
         ghost.classList.add("workspace-copy-ghost");
         ghost.removeAttribute("data-decoration");
@@ -2779,10 +2824,12 @@ export class WorkspaceBoard {
           dy = screenY / drag.zoom;
         // Smart guides: the moving group's (or resized card's) edges and centres snap to
         // other objects within six screen pixels; ⌘ (Ctrl off macOS) held turns it off.
+        const startOf = entry => this.whiteboard?.renderedPlacement(entry.p) || entry.p;
+        const resizeStart = drag.resize ? (drag.entries[0] ? startOf(drag.entries[0]) : (this.whiteboard?.renderedPlacement(drag.p) || drag.p)) : drag.p;
         if (!snapDisabled(e, isMacPlatform())) {
           drag.snapTargets ||= this.snapTargets(new Set(drag.entries.map(entry => entry.p.id)), new Set((drag.decorations || []).map(d => d.id)));
-          const moving = [...drag.entries.map(entry => entry.p), ...(drag.decorations || []).map(d => decorationBounds(d,this.snapshot))];
-          const box = drag.resize ? resizePlacementBox(drag.p,drag.resize,dx,dy) : moving.length ? boundsOf(moving) : null;
+          const moving = [...drag.entries.map(startOf), ...(drag.decorations || []).map(d => decorationBounds(d,this.snapshot,this.whiteboard?.effectiveOverrides()))];
+          const box = drag.resize ? resizePlacementBox(resizeStart,drag.resize,dx,dy) : moving.length ? boundsOf(moving) : null;
           if (box) {
             const snap = snapBox(drag.resize ? box : {...box,x:box.x + dx,y:box.y + dy}, drag.snapTargets, 6 / drag.zoom, {resize:drag.resize});
             dx += snap.dx; dy += snap.dy;
@@ -2795,21 +2842,25 @@ export class WorkspaceBoard {
           return;
         }
         const singleCard=!drag.fromDecoration&&drag.entries.length===1;
+        const primaryStart = singleCard ? startOf(drag.entries[0]) : drag.p;
         drag.patch = drag.resize
-          ? resizePlacementBox(drag.p,drag.resize,dx,dy)
-          : singleCard ? {x:Math.round(drag.p.x + dx),y:Math.round(drag.p.y + dy)}
+          ? resizePlacementBox(resizeStart,drag.resize,dx,dy)
+          : singleCard ? {x:Math.round(primaryStart.x + dx),y:Math.round(primaryStart.y + dy)}
           : { x:drag.p.x + drag.translation.dx, y:drag.p.y + drag.translation.dy };
         for (const entry of drag.entries) {
+          const box = startOf(entry);
           const patch = drag.resize || singleCard ? drag.patch : {
-            x:entry.p.x + drag.translation.dx, y:entry.p.y + drag.translation.dy,
+            x:box.x + drag.translation.dx, y:box.y + drag.translation.dy,
           };
           for (const [key,value] of Object.entries(patch))
             entry.element.style[key === "x" ? "left" : key === "y" ? "top" : key] =
               (key === "x" ? value + this.origin.x : key === "y" ? value + this.origin.y : value) + "px";
         }
-        this.syncGeometry({placements:new Map(drag.entries.map(entry => [entry.p.id,
-          drag.resize || singleCard ? drag.patch : {x:entry.p.x + drag.translation.dx,y:entry.p.y + drag.translation.dy}])),
-          ...(drag.decorations ? {decorations:new Map(drag.decorations.map(d => [d.id,this.shiftedDecoration(d,drag.translation.dx,drag.translation.dy)]))} : {})});
+        this.syncGeometry({placements:new Map(drag.entries.map(entry => {
+          const box = startOf(entry);
+          return [entry.p.id, drag.resize || singleCard ? drag.patch : {x:box.x + drag.translation.dx,y:box.y + drag.translation.dy}];
+        })),
+          ...(drag.decorations ? {decorations:new Map(drag.decorations.map(d => [d.id,this.shiftedDecoration(this.whiteboard?.renderedDecoration(d) || d,drag.translation.dx,drag.translation.dy)]))} : {})});
         const container=containerTarget(drag,e.clientX,e.clientY), target=dropTarget(drag,e.clientX,e.clientY);
         this.showContainerDrop(container?.hit);
         if(container?.hit||container?.inside&&container.source&&!target) {
@@ -3249,7 +3300,8 @@ export class WorkspaceBoard {
       ...(shaped ? {shape:type === "sticky" ? "rectangle" : type} : {}),
       ...(type === "arrow" ? {endArrow:true,flipY:true} : type === "text" ? {textSizing:"auto"} : {}) };
     if (!screen) {
-      const occupied = [...this.snapshot.placements.filter(p => !p.removedAt && !p.archivedAt), ...(this.snapshot.decorations || []).filter(d => region || d.type !== "region")];
+      const overrides = this.whiteboard?.effectiveOverrides();
+      const occupied = [...this.snapshot.placements.filter(p => !p.removedAt && !p.archivedAt).map(p => this.whiteboard?.renderedPlacement(p) || p), ...(this.snapshot.decorations || []).filter(d => region || d.type !== "region").map(d => decorationBounds(d,this.snapshot,overrides))];
       const free = point => !occupied.some(p => point.x < p.x + p.width + 16 && point.x + d.width + 16 > p.x && point.y < p.y + p.height + 16 && point.y + d.height + 16 > p.y);
       const bounds = $("viewport").getBoundingClientRect();
       const topLeft = this.canvasPoint({ x: bounds.left + 20, y: bounds.top + 20 });
@@ -3494,8 +3546,9 @@ export class WorkspaceBoard {
     if (this.mode !== "canvas" || section?.type !== "region" || section.shape) return;
     const inside = box => box.x >= section.x && box.y >= section.y &&
       box.x + box.width <= section.x + section.width && box.y + box.height <= section.y + section.height;
-    const cards = this.renderedPlacements().filter(p => !p.archivedAt && !this.snapshot.items[p.itemId].archivedAt && inside(p));
-    const drawn = this.snapshot.decorations.filter(d => inside(decorationBounds(d,this.snapshot)));
+    const overrides = this.whiteboard?.effectiveOverrides();
+    const cards = this.renderedPlacements().filter(p => !p.archivedAt && !this.snapshot.items[p.itemId].archivedAt && inside(this.whiteboard?.renderedPlacement(p) || p));
+    const drawn = this.snapshot.decorations.filter(d => inside(decorationBounds(d,this.snapshot,overrides)));
     const cardIds = new Set(cards.map(p => p.id));
     const drawnIds = new Set(drawn.map(d => d.id));
     const contained = endpoint => (!endpoint?.decorationId || drawnIds.has(endpoint.decorationId)) &&
@@ -3543,9 +3596,10 @@ export class WorkspaceBoard {
   // Align, distribute and tidy treat each complete group as a single object.
   // An attached arrow follows its target.
   arrangeObjects() {
-    const cards = this.clipboardCandidates().map(p => ({kind:"placement",id:p.id,box:{x:p.x,y:p.y,width:p.width,height:p.height}}));
+    const overrides = this.whiteboard?.effectiveOverrides();
+    const cards = this.clipboardCandidates().map(p => { const box = this.whiteboard?.renderedPlacement(p) || p; return {kind:"placement",id:p.id,box:{x:box.x,y:box.y,width:box.width,height:box.height}}; });
     const drawn = this.keyboardDecorations().filter(d => !(d.from?.placementId || d.from?.decorationId || d.to?.placementId || d.to?.decorationId))
-      .map(d => ({kind:"decoration",id:d.id,d,box:decorationBounds(d,this.snapshot)}));
+      .map(d => ({kind:"decoration",id:d.id,d,box:decorationBounds(d,this.snapshot,overrides)}));
     const cardMap = new Map(cards.map(object => [object.id,object]));
     const drawnMap = new Map(drawn.map(object => [object.id,object]));
     const groups = completeGroups(this.canvasGroups(),this.selection,this.decorationSelection);
@@ -3647,9 +3701,10 @@ export class WorkspaceBoard {
   }
   // Smart-guide targets: every rendered card and drawn element (arrows aside) not moving.
   snapTargets(placementIds = new Set(), decorationIds = new Set()) {
-    const cards = this.renderedPlacements().filter(p => !placementIds.has(p.id) && !p.archivedAt).map(p => ({x:p.x,y:p.y,width:p.width,height:p.height}));
+    const overrides = this.whiteboard?.effectiveOverrides();
+    const cards = this.renderedPlacements().filter(p => !placementIds.has(p.id) && !p.archivedAt).map(p => { const box = this.whiteboard?.renderedPlacement(p) || p; return {x:box.x,y:box.y,width:box.width,height:box.height}; });
     const drawn = (this.snapshot.decorations || []).filter(d => d.type !== "line" && !decorationIds.has(d.id))
-      .map(d => decorationBounds(d,this.snapshot));
+      .map(d => decorationBounds(d,this.snapshot,overrides));
     return [...cards, ...drawn];
   }
   boardToScreen(point) {
@@ -3668,7 +3723,7 @@ export class WorkspaceBoard {
     if (ref?.boardId && ref.boardId !== this.snapshot.id && ref.kind !== "board") {
       location.href = `/boards/${encodeURIComponent(ref.boardId)}/${ref.kind === "placement" ? `#items/${encodeURIComponent(ref.id)}` : ""}`; return false;
     }
-    const box = refBox(this.snapshot, ref);
+    const box = refBox(this.whiteboard?.renderedBoard() || this.snapshot, ref);
     if (!box) { toast(ref?.label ? `${ref.label} is not on this board now.` : "That is not on this board now."); return false; }
     if (this.mode !== "canvas") this.setMode("canvas");
     this.hooks.revealPlacements?.([{id:box.placement?.id || `ref-${ref.id}`, x:box.x, y:box.y, width:box.width, height:box.height}]);
@@ -3683,7 +3738,7 @@ export class WorkspaceBoard {
   openRef(ref) {
     if (ref?.kind === "board") { location.href = `/boards/${encodeURIComponent(ref.id)}/`; return; }
     if (!this.revealRef(ref)) return;
-    const box = refBox(this.snapshot, ref);
+    const box = refBox(this.whiteboard?.renderedBoard() || this.snapshot, ref);
     if (box?.decoration) { this.whiteboard?.select(box.decoration.id); return; }
     const card = [...$("world").querySelectorAll(".workspace-card[data-placement]")].find(c => c.dataset.placement === box.placement.id);
     card?.querySelector("[data-open]:not(:disabled)")?.click();
@@ -3762,7 +3817,8 @@ export class WorkspaceBoard {
         const p = this.snapshot.placements.find(entry => entry.id === resizeGrip.dataset.resize);
         if (!p || p.removedAt || p.deletedAt) return;
         const [dx,dy] = delta.map(value => value * (e.shiftKey ? 10 : 1));
-        const patch = resizePlacementBox(p,"se",dx,dy);
+        const box = this.whiteboard?.renderedPlacement(p) || p;
+        const patch = resizePlacementBox(box,"se",dx,dy);
         if (patch.width === p.width && patch.height === p.height) return;
         this.hooks.holdView?.();
         try {
@@ -3800,7 +3856,7 @@ export class WorkspaceBoard {
         else if (this.activeDecoration) {
           const d=this.snapshot.decorations.find(d=>d.id===this.activeDecoration);
           let patch={x:d.x+dx,y:d.y+dy};
-          if(d.type === "line"){const r=resolveLine(d,this.snapshot),from={x:r.from.x+dx,y:r.from.y+dy},to={x:r.to.x+dx,y:r.to.y+dy};patch={...lineBox(from,to),from,to};}
+          if(d.type === "line"){const r=resolveLine(d,this.snapshot,this.whiteboard?.effectiveOverrides()),from={x:r.from.x+dx,y:r.from.y+dy},to={x:r.to.x+dx,y:r.to.y+dy};patch={...lineBox(from,to),from,to};}
           await this.whiteboard.save(d.id,patch,undefined,decorationUnchanged(d));
         }
         else {

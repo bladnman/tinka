@@ -39,6 +39,24 @@ printed URL, and the chosen port was saved for next time. Share links using that
 new URL. A fixed-port collision fails instead; report it for a deliberate config
 choice. Do not kill, adopt or reconfigure another instance to resolve a collision.
 
+## Your Tinka toolkit: Tinkas vs. Tinka tools
+
+Keep a clear boundary between **Tinkas** (the work you are showing) and **Tinka tools** (what you draw and compose directly on the board):
+
+- **Tinkas (`item.create`)** are the actual work pieces you are showing, comparing, versioning, or reviewing — images, HTML mockups and prototypes, PDFs, videos, long-form or file-backed Markdown documents, external URLs, and child boards.
+- **Tinka tools** are native board elements you draw directly on the canvas around and between Tinkas:
+  - **Basic everyday tools:**
+    - `text.create` — Markdown headings, intros, bullets, and clickable `[ ]` checklists directly on the board (**auto-height by default** — omit `height`).
+    - `sticky.create` — colored sticky notes (`palette:gold` by default) for quick callouts, open questions, and `"Still building…"` status notes.
+    - `arrow.create` — curved, elbow, or straight arrows connecting Tinkas, stickies, shapes, or coordinates, with optional midpoint labels (no bounding-box math needed).
+    - `sticker.create` — emoji badges and reactions (`🚀`, `⭐`, `🔥`).
+  - **Organization & diagram tools:**
+    - `region.create` — tinted background zones with optional headers for grouping areas of a board.
+    - `container.create` — auto-layout `vertical`, `horizontal`, or `grid` stacks for Text blocks, shapes, and Tinka placements.
+    - `shape.create` — flowchart shapes (`rounded`, `diamond`, `ellipse`, `rectangle`) with centered labels.
+
+**Rule of thumb:** Never wrap a board intro, caption, checklist, or `"Still building…"` status note inside a Tinka card (`item.create`). Put it directly on the board with `text.create` or `sticky.create`, and reserve `item.create` for real artifacts.
+
 ## Showing visual work
 
 In a project with Tinka, boards are the expected place for explorations,
@@ -65,10 +83,12 @@ markers; put project-owned guidance outside them.
    (`workspace.update` with `resourceRoots`, paths relative to the workspace
    metadata), never in the app or metadata folders. For images and PDFs,
    `files.import` copies them into the boards root's `imports/` instead.
-4. Add one item per piece with `item.create` and
+4. Add one Tinka per real artifact with `item.create` and
    `content:{kind,resource:{rootId,path}}` (`html`, `image`, `pdf`, `markdown`,
    `video`). Visual kinds default to a Full preview panel; size detailed designs
-   as described in [Make the work visible](#make-the-work-visible).
+   as described in [Make the work visible](#make-the-work-visible). Add board intros,
+   checklists, status callouts, and connectors directly on the board with
+   `text.create`, `sticky.create`, `arrow.create`, and the other Tinka tools.
 5. Check the rendered board, then give the user the link to exactly what you
    added or changed: the `link` in the call's result (below), not just the board
    or Home.
@@ -124,25 +144,45 @@ holding its URL: `reference` its `ownerItemId` (from `board.get`) with
 through `workspace op`. The board tile keeps working when the port or machine
 changes; a pasted `http://127.0.0.1:PORT/...` link does not.
 
-A worked example: add a render saved at `renders/look-a.png` in the project to
-board `art-directions`, beside a short note. `resourceRoots` paths are relative
-to the workspace metadata folder (by default `design/boards/.tinka`), so the
-project's `renders/` folder is `../../../renders`. Register it once:
+A worked example: compose board `art-directions` with an auto-height Markdown intro
+(`text.create`), a render saved at `renders/look-a.png` (`item.create`), a
+status/callout sticky (`sticky.create`), and a labeled connector (`arrow.create`).
+`resourceRoots` paths are relative to the workspace metadata folder (by default
+`design/boards/.tinka`), so the project's `renders/` folder is `../../../renders`.
+Register it once, then add the board elements:
 
 ```sh
 node tinka/app/cli.mjs tools call workspace.update --config tinka/local/config.json \
   --json '{"patch":{"resourceRoots":{"renders":{"path":"../../../renders"}}}}'
+
+node tinka/app/cli.mjs tools call text.create --config tinka/local/config.json \
+  --json '{"boardId":"art-directions","id":"round-intro",
+  "text":"## Round 1 — Landing hero\nComparing calmer header spacing.\n- [x] Export Look A\n- [ ] Check phone width",
+  "x":0,"y":0}'
+
 node tinka/app/cli.mjs tools call item.create --config tinka/local/config.json \
   --json '{"boardId":"art-directions",
   "item":{"title":"Look A","content":{"kind":"image","resource":{"rootId":"renders","path":"look-a.png"}}},
-  "placement":{"x":620,"y":0,"width":962,"height":600,"presentation":{"mode":"panel"}}}'
-node tinka/app/cli.mjs tools call item.create --config tinka/local/config.json \
+  "placement":{"x":420,"y":0,"width":962,"height":600,"presentation":{"mode":"panel"}}}'
+
+node tinka/app/cli.mjs tools call sticky.create --config tinka/local/config.json \
+  --json '{"boardId":"art-directions","id":"look-a-note",
+  "text":"Still building Look B — review Look A typography first.","x":80,"y":240}'
+
+# Replace PLACEMENT_ID with result.placementIds[0] from the item.create output above:
+node tinka/app/cli.mjs tools call arrow.create --config tinka/local/config.json \
   --json '{"boardId":"art-directions",
-  "item":{"title":"Which look? Star one, or just tell me.","content":{"kind":"note","text":"My pick is A."}},
-  "placement":{"x":0,"y":0,"width":560,"height":300}}'
+  "from":{"decorationId":"look-a-note","side":"right"},
+  "to":{"placementId":"PLACEMENT_ID","side":"left"},
+  "text":"Review first"}'
 ```
 
-A changing call prints `{"revision":N,"result":{"itemId":"…","boardId":"…","placementIds":["…"]},"link":"http://127.0.0.1:PORT/boards/…/#items/…"}`.
+`item.create` prints `{"revision":N,"result":{"itemId":"…","boardId":"…","placementIds":["…"]},"link":"http://127.0.0.1:PORT/boards/…/#items/…"}`.
+The board-drawing tools (`text.create`, `sticky.create`, `arrow.create`, etc.)
+print `{"revision":N,"result":{"boardId":"…","decorationId":"…"},"link":"http://127.0.0.1:PORT/boards/…/"}`.
+Notice `text.create` omits `height` (it defaults to `width: 360`,
+`textSizing: "auto"`, and estimates height from your Markdown automatically) and
+`arrow.create` omits `x`/`y`/`width`/`height` (computed from `from`/`to`).
 `board.get` prints the board object itself (`id`, `ownerItemId`, `placements`
 with x/y/width/height, and canonical `items` keyed by ID), not `{"board":…}`.
 Over HTTP the same reads are GET `/api/boards/BOARD_ID` (plural `boards`) and
@@ -229,20 +269,71 @@ authoritative data. Preserve complete metadata and the journal for recovery.
 Search still stats all item/board files; warmed searches avoid parsing unrelated
 bodies. Ordinary graph edits retain full load/clone/validation work.
 
-placement.arrange sets per-object positions in one revision and one Undo step:
-`{boardId,placements:[{id,x,y}],decorations:[{id,x,y}]}` (either list, unique ids,
-board units; sizes unchanged). Use it to align, distribute or tidy a board into a
-grid; placement.translate moves a selection by one delta.
+### Basic vs. advanced Tinka tools
 
-decoration.create/update/remove provide scoped text, region/sticky/shape and line
-operations. Region shape is rectangle/rounded/diamond/ellipse. Lines define both
-from/to as exact `{x,y}` or attachments such as
-`{placementId,side:"right",offset:0.5}` / `{decorationId,side:"left"}`.
-Coordinates are board units. board.geometry returns resolved endpoints, silhouette
-ports, bounds and detached state. Owned target moves/removals preserve the last
-resolved point in an attachment fallback; target IDs remain visible. Copied board
-attachments remap placement IDs. Cross-board moves detach source connectors.
-Old box/flip lines remain supported.
+All coordinates are board units. Theme-relative drawing colors use `palette:NAME`
+(`neutral`, `slate`, `sage`, `green`, `teal`, `cyan`, `blue`, `indigo`, `violet`,
+`plum`, `rose`, `red`, `clay`, `amber`, `gold`) or a custom `#rrggbb` hex value.
+
+**Basic everyday tools:**
+- `text.create` (`{boardId, text, x, y, ...}`): Markdown headings, bold/italic/code,
+  lists, and clickable `[ ]` checkboxes. Defaults: `width: 360`,
+  `color: "palette:neutral"`, `textSizing: "auto"` (omit `height` — the server
+  estimates initial height and the browser refits at render time; pass
+  `textSizing: "fixed"` to lock an explicit height). Optional `textSize`
+  (`small`/`medium`/`large` or `10`–`144`), `textAlign` (`left`/`center`/`right`),
+  `textFace` (`serif`/`sans`/`mono`), `textFill`
+  (`none`/`paper`/`tint`/`strong`/`palette:NAME`/hex), `textBorder`
+  (`{style:"solid"|"dashed",color?}` or `null`), `textPadding` (`0`–`64`),
+  `containerId`, `z`.
+- `sticky.create` (`{boardId, text, x, y, ...}`): colored sticky note. Defaults:
+  `color: "palette:gold"`, `width: 220`, `height: 200`. Accepts `textSize`,
+  `textAlign`, `containerId`, `z`.
+- `arrow.create` (`{boardId, from, to, ...}`): connector line between `{x, y}`
+  coordinates or side attachments (`{placementId, side, offset?, fallback?}` or
+  `{decorationId, side, offset?, fallback?}`, where `side` is
+  `top`/`right`/`bottom`/`left` and `offset` is `0`–`1`, default `0.5`).
+  Bounding box (`x, y, width, height`) is computed automatically. Defaults:
+  `route: "curved"` (or `straight`/`elbow`), `endArrow: true`,
+  `startArrow: false`, `color: "palette:sage"`. Optional `text` (midpoint label),
+  `dashed`, `thickness` (`thin`/`medium`/`thick` or `1`–`100`), `bend`
+  (`-10000`–`10000`), `z`.
+- `sticker.create` (`{boardId, emoji, x, y, ...}`): one Unicode emoji sticker
+  (`text` accepted as a fallback alias). Defaults: `size: 112` (112×112),
+  `color: "palette:neutral"`. Optional `rotation` (`-180`–`180`), `z`.
+
+**Organization, diagram & edit tools:**
+- `region.create` (`{boardId, x, y, ...}`): tinted background section with
+  optional header `text`. Defaults: `width: 420`, `height: 280`,
+  `color: "palette:sage"`.
+- `container.create` (`{boardId, x, y, ...}`): auto-layout stack (`layout`:
+  `vertical`/`horizontal`/`grid`, default `vertical`; `children`: Text/shape
+  decoration IDs or `{placementId}` objects; `padding` default `16`; `gap`
+  default `12`; `columns` `1`–`8` default `2`; `color` default `"#dbe5d3"`).
+  Pass `initialText: true` with empty `children` to create an initial blank
+  auto-height Text block (`result.initialTextId`).
+- `shape.create` (`{boardId, x, y, ...}`): diagram shape (`shape`: `rounded`
+  240×130 default, `diamond` 240×180, `ellipse` 240×130, `rectangle` 220×200;
+  default `color: "palette:sage"`), with optional centered `text` and `containerId`.
+- `decoration.update` / `decoration.remove`: edit `text`, styling, geometry,
+  endpoints, or remove any board element (`decoration.create` remains supported
+  for low-level/legacy callers, with type defaults when fields are omitted).
+- `container.moveMember`: insert a loose Text block, shape, or Tinka placement
+  into a container, reorder within one, move between containers, or release one
+  with `containerId: null` and `x, y`.
+- `board.group` / `board.ungroup`: group two or more placements or top-level
+  drawings (`{boardId, placementIds?, decorationIds?}`) without changing geometry.
+- `board.restack`: move `placementIds` and/or `decorationIds` to `"front"` or
+  `"back"` of the shared stacking order (`z`).
+- `placement.arrange` / `placement.translate`: `placement.arrange` sets
+  per-object `{boardId, placements:[{id,x,y}], decorations:[{id,x,y}]}` in one
+  revision and one Undo step (use it to align, distribute, or tidy into a grid);
+  `placement.translate` moves placements and optional `decorationIds` by one `dx, dy` delta.
+- `board.geometry`: resolve board-space endpoints, silhouette ports, bounds, and
+  `detached` flags. Owned target moves/removals freeze the last resolved point
+  in an attachment `fallback` while keeping target IDs visible. Copied board
+  attachments remap placement IDs; cross-board moves detach source connectors.
+  Old box/flip lines remain supported.
 
 feedback.comment/list/reply/resolve provide annotations distinct from note
 content and existing canonical review.note/star. Threads may be general, board
@@ -468,15 +559,16 @@ Don't:
 - Put private material (paths, names, tokens) in a preview. Previews travel with
   the board.
 
-| Kind | Put in the preview |
+| Kind / need | Tool & preview guidance |
 |---|---|
-| HTML prototype | The hero or key screen in its meaningful state, cropped to the distinctive region |
-| Image or photo set | The best single image, or a 2–3 image crop; don't letterbox |
-| Markdown or document | The title in large type plus 2–3 key lines, a checklist score or the decision |
-| Data or report | The chart or the headline number, not the table |
-| Video | One telling frame with real content, never the black first frame |
-| Board | A collage of up to 4 real children (or the best one); Tinka shows the count |
-| Note or idea | Nothing. A card with readable text is the preview. |
+| HTML prototype (`item.create`) | The hero or key screen in its meaningful state, cropped to the distinctive region |
+| Image or photo set (`item.create`) | The best single image, or a 2–3 image crop; don't letterbox |
+| Long or versioned Markdown doc (`item.create`) | The title in large type plus 2–3 key lines, a checklist score, or the decision |
+| Data or report (`item.create`) | The chart or the headline number, not the table |
+| Video (`item.create`) | One telling frame with real content, never the black first frame |
+| Board (`board.create`) | A collage of up to 4 real children (or the best one); Tinka shows the count |
+| Short board intro, checklist, or status note | Use `text.create` or `sticky.create` directly on the board instead of `item.create` (no tile preview needed) |
+| Standalone title-only idea (`item.create`) | Nothing. A card with readable text is the preview. |
 
 Before marking work ready: open the board at 100% and at 25%, run the two-second
 test against the tile's neighbours, and check that the preview still matches the

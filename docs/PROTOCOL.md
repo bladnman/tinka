@@ -542,7 +542,7 @@ SDK is required. Standalone links and resource bytes are unchanged.
 
 ### Discoverable tools, discovery cache and annotations
 
-`lib/tools.json` is the shipped catalog. CLI `tools list [--summary]`,
+`lib/tools.json` is the shipped catalog. CLI `tools list [--summary] [--json]`,
 `tools describe NAME` and `tools call NAME --config PATH [--json JSON|--file PATH]`
 expose the same named tools as GET `/api/tools` and POST `/api/tools/call`
 `{name,arguments}`. The HTTP call uses ordinary JSON limits and runtime identity/
@@ -597,6 +597,39 @@ view=home returns home summaries/owners/covers, view=graph returns containment a
 placement geometry without document bodies/reviews/revisions/resources. Targeted
 board responses include immediate childBoards layouts for correct shallow board
 copying. The unqualified endpoint deliberately remains the complete export.
+
+Seven first-class Tinka tools wrap `createDecoration` with focused schemas and
+type defaults (`lib/tools.mjs`), returning `{revision,result:{boardId,decorationId,...},link}`:
+
+- `text.create`: creates a `type:"text"` block (`width: 360`, `color: "palette:neutral"`,
+  `textSizing: "auto"` by default even when `height` is passed unless `"fixed"` is
+  given, and server-estimated `height` when omitted).
+- `sticky.create`: creates `type:"region"`, `shape:"rectangle"` (`color: "palette:gold"`,
+  `width: 220`, `height: 200`).
+- `arrow.create`: creates `type:"line"` from paired `from`/`to` endpoints (`route: "curved"`,
+  `endArrow: true`, `startArrow: false`, `color: "palette:sage"`, `text: ""`, with
+  `x`/`y`/`width`/`height` computed automatically from resolved endpoints).
+- `sticker.create`: creates `type:"text"`, `sticker:true` from `emoji` (preferred)
+  or trimmed `text` fallback (`size: 112` for 112×112, `color: "palette:neutral"`).
+- `shape.create`: creates `type:"region"` (`shape: "rounded"` default, `color: "palette:sage"`,
+  defaults: `rounded` 240×130, `diamond` 240×180, `ellipse` 240×130, `rectangle` 220×200).
+- `region.create`: creates a plain `type:"region"` without `shape` or `container`
+  (`width: 420`, `height: 280`, `color: "palette:sage"`, `text: ""`).
+- `container.create`: creates an auto-layout `type:"region"` with `container`
+  (`layout: "vertical"`, `children: []`, `color: "#dbe5d3"`, `width: 144`, `height: 64`
+  before child reflow, `padding: 16`, `gap: 12`, `columns: 2`, and optional
+  `initialText: true` when `children` is empty, returning `result.initialTextId`).
+
+`decoration.create` (and raw `createDecoration`) also supplies defaults when
+`text`, `color`, `width`, or `height` are omitted: `text` defaults to `""`, `color`
+defaults by type/role (`"palette:neutral"` for text/stickers, `"#dbe5d3"` for
+containers, `"palette:gold"` for `shape:"rectangle"`, `"palette:sage"` for other
+regions/shapes and lines), lines compute bounding boxes from `from`/`to` when
+coordinates/dimensions are omitted (else `200×90`), and non-sticker `text`
+defaults to `width: 360`. Omitting both `height` and `textSizing` on non-sticker
+`text` in `decoration.create` sets `textSizing: "auto"` and estimates `height`;
+passing an explicit `height` without `textSizing` to `decoration.create` retains
+legacy fixed-height behavior (`textSizing` omitted).
 
 Existing decoration types text/region/line gain region shape
 rectangle/rounded/diamond/ellipse and paired line from/to. Each endpoint is exact
@@ -669,18 +702,33 @@ The following optional fields apply to Text blocks:
   automatic border, pass a named palette or hexadecimal color, or use `null`
   for no border.
 - `textPadding` sets inner padding from 0 to 64 logical pixels, as an integer.
-- `textSizing` selects `auto` or `fixed`. Omission keeps the saved height.
+- `textSizing` selects `auto` or `fixed`. `text.create` defaults `textSizing` to
+  `auto` unless `"fixed"` is passed; `decoration.create` sets `auto` when both
+  `height` and `textSizing` are omitted (on non-sticker text) and keeps fixed
+  legacy behavior when an explicit `height` is passed without `textSizing`. When
+  `height` is omitted on an auto-height Text block, `estimateTextHeight`
+  (`lib/text-height.mjs`) computes initial logical height from Markdown blocks
+  (headings, lists, `[ ]` checkboxes, wrapped lines), `width`, `textSize`,
+  `textPadding`, `textFace`, and `textBorder` with a safety margin (minimum 48 at
+  default styling or 24 with custom `textSize`/`textPadding`, clamped at 100000).
 
-Omitted style fields use the existing defaults on saved blocks. Use
-`decoration.create` or patch these individual fields with `decoration.update`.
+Omitted style fields use the existing defaults on saved blocks. Use `text.create`,
+`decoration.create`, or patch individual fields with `decoration.update`.
 Copies retain styling and sizing mode. New Text created on Canvas starts in
-**Auto height**. The editor previews fitted height at the wrapping width, then
-saves the rendered height together with the text. Changing type size in Auto
-height fits the block in the same write. Outline resize switches to **Fixed
-height**. Change modes in **Text box**. **Fit height once** in that panel
-fits the block once while keeping its sizing mode. Attached connectors follow
-the new bounds. Agents can supply explicit logical dimensions and a sizing mode
-in one geometry patch. Store geometry is authoritative for API writes.
+**Auto height**. On Canvas load, live SSE updates, stylesheet/font readiness, and
+`?overview` rendering, `Whiteboard.refreshAutoFit` measures `textSizing: "auto"`
+blocks at their saved `width` and renders their exact fitted height in-memory
+(reflowing parent containers and attached connector endpoints in the view) with
+zero metadata writes or revision churn. Interactive editing previews fitted
+height at the wrapping width and saves rendered height with the text; changing
+type size in Auto height fits the block in the same write. Dragging an East or
+West outline edge updates `width` and refits `height` in the same save while
+preserving `textSizing: "auto"`; dragging a North/South edge or corner handle
+switches to **Fixed height** (`textSizing: "fixed"`). Change modes in **Text
+box**. **Fit height once** in that panel fits the block once while keeping its
+sizing mode. Attached connectors follow the new bounds. Agents can supply
+explicit logical dimensions and a sizing mode in one geometry patch. Store
+geometry is authoritative for API writes.
 Drag an edge or corner of a selected object's dotted outline to resize it.
 Hold Shift on a corner to keep the object's proportions. Selected shapes,
 stickies and Text expose the connection points directly. Those points stay
@@ -695,10 +743,9 @@ Named-root Markdown documents use their separate file-backed route.
 
 A board sticker stores one Unicode emoji in a board-local Text decoration.
 Supply `sticker:true`, the emoji in `text`, ordinary geometry and color, and an
-optional integer `rotation` from −180 to 180 degrees clockwise. Omitted rotation
-is zero. For example, use `decoration.create` with a Text decoration with
-`text:"🚀"`, `sticker:true`, `color:"palette:neutral"`, `width:112` and `height:112`.
-`decoration.update` can rotate or change a sticker and keeps its ID. Undo,
+optional integer `rotation` from −180 to 180 degrees clockwise. Omitted rotation is zero. For example, use `sticker.create` with `emoji:"🚀"`,
+or `decoration.create` with a Text decoration (`text:"🚀"`, `sticker:true`,
+`color:"palette:neutral"`, `width:112`, `height:112`). `decoration.update` can rotate or change a sticker and keeps its ID. Undo,
 duplication, paste, grouping, and containers use the normal board operations.
 Sticker search and category browsing use an offline catalog based on Unicode
 Emoji 18.0 and English CLDR 49 annotations, with the [Unicode data notice and
@@ -731,13 +778,12 @@ in each track, with leading-edge alignment. Membership order sets reading order.
 The store derives the container width and height and the children's positions
 in the same operation. Move the container by changing its `x,y`. Edit a child's
 `width` or `height` to reflow the container. The browser fits Text set to Auto
-height at its saved width and includes that height in the same write.
-`decoration.update` can
-replace the complete `container` object to rearrange its members or change the
-layout. `decoration.create` accepts an optional top-level `containerId` to create
-and append a drawn child atomically. For a new container with an empty child
-list, instead supply `initialText:true` to create its blank Text block in the
-same write. The result includes `initialTextId`.
+height at its saved width (both in-memory at render time and with the text save).
+`decoration.update` can replace the complete `container` object to rearrange its
+members or change the layout. `container.create` (with `initialText:true` for a
+blank auto-height Text block, returning `initialTextId`) and
+`text.create`/`sticky.create`/`shape.create`/`decoration.create` (with optional
+top-level `containerId`) create and append children atomically in one write.
 
 `moveContainerMember` (`container.moveMember`) takes `boardId`, one
 `member:{decorationId}` or `member:{placementId}`, and the destination `containerId`.

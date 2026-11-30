@@ -24,8 +24,14 @@ test('the managed block routes visual work and verifies the current instance con
   assert.equal(BLOCK,`${TINKA_START}\n${TINKA_SECTION}\n${TINKA_END}`);
   assert.match(TINKA_START,/^<!-- tinka:start .*-->$/);
   assert.equal(TINKA_END,'<!-- tinka:end -->');
-  assert(TINKA_SECTION.split('\n').length<=19);
+  assert(TINKA_SECTION.split('\n').length<=24);
   assert.match(TINKA_SECTION,/^## Tinka\n/);
+  // Tinkas vs. Tinka tools orientation names item.create and the 7 board tools.
+  assert.match(TINKA_SECTION,/Use `item\.create` for real Tinkas/);
+  for(const tool of ['text.create','sticky.create','arrow.create','sticker.create','region.create','container.create','shape.create']){
+    assert(TINKA_SECTION.includes(`\`${tool}\``),`TINKA_SECTION missing ${tool}`);
+  }
+  assert.match(TINKA_SECTION,/rather than wrapping prose in Tinka cards/);
   // The board is added to the usual way of showing work, not substituted for it.
   assert.match(TINKA_SECTION,/add it to a board as well as showing\nit the way you otherwise would/);
   // The direct link to what changed, with the reason, as a firm habit.
@@ -209,6 +215,11 @@ Keep comparison notes concise and link to the exact placement.`;
     assert.match(text,/node tinka\/app\/cli\.mjs start --config tinka\/local\/config\.json/);
     assert.match(text,/canonical config path, boards root\nand project label/);
     assert.match(text,/remembered port was occupied and selects a new URL/);
+    assert.match(text,/### Tinkas vs\. Tinka tools\n/);
+    assert.match(text,/Reserve `item\.create` for real Tinkas/);
+    for(const tool of ['text.create','sticky.create','arrow.create','sticker.create','region.create','container.create','shape.create']){
+      assert(text.includes(`\`${tool}\``),`TINKA.md missing ${tool}`);
+    }
     assert.match(text,/`linkPath` and `startCommand` without a full `link`/);
     assert.match(text,/## Share what you add or change\n\nGive the user the Tinka link to exactly what you added or changed\. Tool results\nthat change a board carry it as `link`/);
     assert.match(text,/node tinka\/app\/cli\.mjs item shot ITEM_ID --config tinka\/local\/config\.json --out \/absolute\/shot\.png/);

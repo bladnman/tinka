@@ -13,6 +13,14 @@ Read the project's `AGENTS.md` and `TINKA.md` first, then follow the installed a
 
 In a project with Tinka, boards are the expected place for explorations, alternatives to compare, designs, mockups, prototypes, diagrams, review rounds, and visual work worth finding again: put the work on a board and give the user the direct Tinka `link` from each changing tool result (not just Home or the board), in addition to showing it the usual way in the conversation. Board links open only on this computer (`127.0.0.1`), so when the user may be away (such as on a phone) or wants to see it immediately, also send a picture with the link (`item shot` or `board overview`; see `docs/AGENT.md`). Tinka assists your workflow and never overrides what the user asks for.
 
+### Tinkas vs. Tinka tools
+
+- **Tinkas (`item.create`):** Real work pieces to show, compare, version, or review (images, HTML mockups/prototypes, PDFs, videos, long-form Markdown docs, URLs).
+- **Tinka tools (directly on the board):**
+  - *Everyday canvas tools:* `text.create` (auto-height Markdown headings, intros, bullets, clickable `[ ]` checklists — omit `height`), `sticky.create` (colored callouts, questions, `"Still building…"` status notes), `arrow.create` (curved/elbow/straight connectors with optional labels — bounding box computed automatically), `sticker.create` (emoji badges/reactions).
+  - *Organization & diagram tools:* `region.create` (tinted background zones with headers), `container.create` (auto-layout vertical/horizontal/grid stacks), `shape.create` (flowchart shapes: `rounded`, `diamond`, `ellipse`, `rectangle`).
+- **Never wrap a board intro, caption, checklist, or status note inside a Tinka card** — put it directly on the board with `text.create` or `sticky.create`.
+
 Whenever opening or returning to boards, run `node tinka/app/cli.mjs start --config tinka/local/config.json` even if a saved URL answers, verify `/api/health` matches this project's canonical config path, boards root, and project label, and share the actual URL printed by `start`.
 
 When the user mentions comments, notes, or feedback on the boards, run `node tinka/app/cli.mjs inbox --config tinka/local/config.json`.

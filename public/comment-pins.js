@@ -136,11 +136,11 @@ export class CommentPins {
   pinned() { return this.threads.filter(commentApi.pinned); }
   // Where a thread's pin sits now, in board units: the shared helper places point and arrow
   // anchors exactly as the server computes anchorPoint.
-  point(t, overrides) { return resolveCommentPoint(t.anchor, this.snapshot, overrides); }
+  point(t, overrides = this.board.whiteboard?.overrides) { return resolveCommentPoint(t.anchor, this.snapshot, overrides); }
   waiting() { return this.threads.filter(t => ['addressed','question'].includes(this.status(t))); }
   unsent() { return this.threads.filter(t => this.status(t) === 'open' && !commentApi.isAgent(t) && commentApi.forAgent(t)); }
   // ---- pins
-  sync(overrides) {
+  sync(overrides = this.board.whiteboard?.overrides) {
     if (!this.layer) return;
     if (this.layer.parentNode !== this.world) this.world.append(this.layer);
     this.layer.hidden = !this.visible || this.board.mode !== 'canvas';
@@ -260,12 +260,13 @@ export class CommentPins {
   // or a plain board point.
   anchorFor(clientX, clientY, hit) {
     const point = this.board.canvasPoint({x:clientX, y:clientY});
-    const line = hit?.ref.decorationId && this.snapshot.decorations.find(d => d.id === hit.ref.decorationId && d.type === 'line');
+    const board = this.board.whiteboard?.renderedBoard() || this.snapshot;
+    const line = hit?.ref.decorationId && board.decorations.find(d => d.id === hit.ref.decorationId && d.type === 'line');
     if (line) {
-      const at = alongAnchorAt(point, line, this.snapshot);
+      const at = alongAnchorAt(point, line, board, this.board.whiteboard?.overrides);
       return commentApi.arrowAnchor({decorationId:line.id, along:Math.round(at.along * 10000) / 10000, offset:at.offset, x:point.x, y:point.y});
     }
-    return pointAnchorAt(point, this.snapshot, hit ? hit.ref : {});
+    return pointAnchorAt(point, board, hit ? hit.ref : {});
   }
   // What is under a screen point, looking past the pins themselves.
   targetAt(x, y) {

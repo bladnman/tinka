@@ -1050,6 +1050,1097 @@
       "mutating": true
     },
     {
+      "name": "text.create",
+      "description": "Create an auto-sizing Markdown Text block (headings, bold/italic/code, lists, and [ ] checkboxes). Defaults: width 360, height estimated from text, textSizing \"auto\", color \"palette:neutral\".",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Markdown text content (supports headings, bold, italic, code, bullets, numbered lists, and [ ] checkboxes)."
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical width in board units (default 360)."
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical height in board units. Omit to estimate initial height automatically from text, width and styling."
+          },
+          "textSizing": {
+            "enum": [
+              "auto",
+              "fixed"
+            ],
+            "description": "Height sizing mode (default \"auto\" unless explicitly \"fixed\")."
+          },
+          "textSize": {
+            "description": "Text size preset or 10–144 logical pixels.",
+            "oneOf": [
+              {
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 144
+              }
+            ]
+          },
+          "textAlign": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "textFace": {
+            "enum": [
+              "serif",
+              "sans",
+              "mono"
+            ]
+          },
+          "textFill": {
+            "description": "Background fill: none, paper, tint, strong, palette:name or custom hex.",
+            "oneOf": [
+              {
+                "enum": [
+                  "none",
+                  "paper",
+                  "tint",
+                  "strong"
+                ]
+              },
+              {
+                "type": "string",
+                "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+              }
+            ]
+          },
+          "textBorder": {
+            "description": "Border style and optional color; null removes the border.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "style": {
+                    "enum": [
+                      "solid",
+                      "dashed"
+                    ]
+                  },
+                  "color": {
+                    "type": "string",
+                    "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+                  }
+                },
+                "required": [
+                  "style"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "textPadding": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "color": {
+            "description": "Ink hue (default \"palette:neutral\") or custom hex color.",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "containerId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "text",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "text": "## Next steps\n- [ ] Check mobile layout\n- [x] Verify exports",
+          "x": 120,
+          "y": 80
+        }
+      ]
+    },
+    {
+      "name": "sticky.create",
+      "description": "Create a sticky note (rectangle region). Defaults: color \"palette:gold\", width 220, height 200.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "color": {
+            "description": "Fill hue (default \"palette:gold\") or custom hex color.",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical width in board units (default 220)."
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical height in board units (default 200)."
+          },
+          "textSize": {
+            "oneOf": [
+              {
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 144
+              }
+            ]
+          },
+          "textAlign": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "containerId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "text",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "text": "Keep navigation calm on mobile",
+          "x": 420,
+          "y": 120
+        }
+      ]
+    },
+    {
+      "name": "arrow.create",
+      "description": "Create a connector arrow between coordinates or attached placement/decoration sides. Bounding box is computed automatically. Defaults: route \"curved\", endArrow true, startArrow false, color \"palette:sage\".",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "from": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -10000000,
+                    "maximum": 10000000
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -10000000,
+                    "maximum": 10000000
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "placementId": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                    "maxLength": 128
+                  },
+                  "side": {
+                    "enum": [
+                      "top",
+                      "right",
+                      "bottom",
+                      "left"
+                    ]
+                  },
+                  "offset": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "fallback": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "placementId",
+                  "side"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "decorationId": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                    "maxLength": 128
+                  },
+                  "side": {
+                    "enum": [
+                      "top",
+                      "right",
+                      "bottom",
+                      "left"
+                    ]
+                  },
+                  "offset": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "fallback": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "decorationId",
+                  "side"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -10000000,
+                    "maximum": 10000000
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -10000000,
+                    "maximum": 10000000
+                  }
+                },
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "placementId": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                    "maxLength": 128
+                  },
+                  "side": {
+                    "enum": [
+                      "top",
+                      "right",
+                      "bottom",
+                      "left"
+                    ]
+                  },
+                  "offset": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "fallback": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "placementId",
+                  "side"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "decorationId": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                    "maxLength": 128
+                  },
+                  "side": {
+                    "enum": [
+                      "top",
+                      "right",
+                      "bottom",
+                      "left"
+                    ]
+                  },
+                  "offset": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "fallback": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": -10000000,
+                        "maximum": 10000000
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "decorationId",
+                  "side"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Optional midpoint arrow label (default \"\")."
+          },
+          "route": {
+            "enum": [
+              "straight",
+              "elbow",
+              "curved"
+            ],
+            "description": "Line routing style (default \"curved\")."
+          },
+          "endArrow": {
+            "type": "boolean",
+            "description": "Show arrowhead at the destination (default true)."
+          },
+          "startArrow": {
+            "type": "boolean",
+            "description": "Show arrowhead at the source (default false)."
+          },
+          "dashed": {
+            "type": "boolean"
+          },
+          "thickness": {
+            "oneOf": [
+              {
+                "enum": [
+                  "thin",
+                  "medium",
+                  "thick"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            ]
+          },
+          "bend": {
+            "type": "number",
+            "minimum": -10000,
+            "maximum": 10000
+          },
+          "color": {
+            "description": "Stroke hue (default \"palette:sage\") or custom hex color.",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "from",
+          "to"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "from": {
+            "decorationId": "review-step",
+            "side": "right"
+          },
+          "to": {
+            "placementId": "screenshot-placement",
+            "side": "left"
+          },
+          "text": "Approves"
+        },
+        {
+          "boardId": "release-review",
+          "from": {
+            "x": 100,
+            "y": 160
+          },
+          "to": {
+            "x": 380,
+            "y": 240
+          },
+          "route": "elbow"
+        }
+      ]
+    },
+    {
+      "name": "sticker.create",
+      "description": "Create an emoji sticker (default size 112x112, color \"palette:neutral\"). Provide emoji (preferred) or text.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "emoji": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "One Unicode emoji character/sequence (preferred; or use text)."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Fallback alias for emoji when emoji is omitted."
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "size": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Square width and height in board units (default 112)."
+          },
+          "rotation": {
+            "type": "integer",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "color": {
+            "description": "Sticker color (default \"palette:neutral\").",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "emoji": "🚀",
+          "x": 640,
+          "y": 80,
+          "rotation": -12
+        }
+      ]
+    },
+    {
+      "name": "shape.create",
+      "description": "Create a diagram shape (rounded 240x130, diamond 240x180, ellipse 240x130, or rectangle 220x200). Defaults: shape \"rounded\", color \"palette:sage\".",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "shape": {
+            "enum": [
+              "rounded",
+              "diamond",
+              "ellipse",
+              "rectangle"
+            ],
+            "description": "Shape silhouette (default \"rounded\")."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Centered shape label (default \"\")."
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000
+          },
+          "color": {
+            "description": "Shape fill hue (default \"palette:sage\") or custom hex color.",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "textSize": {
+            "oneOf": [
+              {
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 144
+              }
+            ]
+          },
+          "textAlign": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "containerId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "shape": "diamond",
+          "text": "Approved?",
+          "x": 320,
+          "y": 140
+        }
+      ]
+    },
+    {
+      "name": "region.create",
+      "description": "Create a background section region with an optional header label (default 420x280, color \"palette:sage\").",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Section header label (default \"\")."
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical width in board units (default 420)."
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Logical height in board units (default 280)."
+          },
+          "color": {
+            "description": "Section fill hue (default \"palette:sage\") or custom hex color.",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "textSize": {
+            "oneOf": [
+              {
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 144
+              }
+            ]
+          },
+          "textAlign": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "text": "Mobile checks",
+          "x": 80,
+          "y": 60,
+          "width": 520,
+          "height": 340,
+          "color": "palette:slate"
+        }
+      ]
+    },
+    {
+      "name": "container.create",
+      "description": "Create an auto-layout container for Text blocks, shapes, and placements (defaults: vertical layout, #dbe5d3, 144x64 auto-reflowed when children exist).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operationId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "boardId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Optional single-line container header label (default \"\")."
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "layout": {
+            "enum": [
+              "vertical",
+              "horizontal",
+              "grid"
+            ],
+            "description": "Child flow mode (default \"vertical\")."
+          },
+          "children": {
+            "type": "array",
+            "maxItems": 128,
+            "description": "Ordered same-board Text/shape decoration IDs or {placementId} references (default []).",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                  "maxLength": 128
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "placementId": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$",
+                      "maxLength": 128
+                    }
+                  },
+                  "required": [
+                    "placementId"
+                  ]
+                }
+              ]
+            }
+          },
+          "padding": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 128,
+            "description": "Inner container padding in board units (default 16)."
+          },
+          "gap": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 128,
+            "description": "Gap between children in board units (default 12)."
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "Number of columns when layout is \"grid\" (default 2)."
+          },
+          "initialText": {
+            "type": "boolean",
+            "description": "When true with empty children, creates an initial blank auto-height Text block inside the container."
+          },
+          "color": {
+            "description": "Container fill color (default \"#dbe5d3\").",
+            "type": "string",
+            "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
+          },
+          "width": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Initial width before child reflow (default 144)."
+          },
+          "height": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "Initial height before child reflow (default 64)."
+          },
+          "z": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "required": [
+          "boardId",
+          "x",
+          "y"
+        ]
+      },
+      "operation": "createDecoration",
+      "mutating": true,
+      "examples": [
+        {
+          "boardId": "release-review",
+          "text": "Evidence to check",
+          "x": 100,
+          "y": 100,
+          "layout": "vertical",
+          "initialText": true
+        }
+      ]
+    },
+    {
       "name": "board.update",
       "description": "Update board title, review order, existing decorations or background.",
       "inputSchema": {
@@ -2458,7 +3549,7 @@
     },
     {
       "name": "decoration.create",
-      "description": "Create text, region/sticky/shape or line with explicit or attached endpoints.",
+      "description": "Create text, region/sticky/shape or line with explicit or attached endpoints. Width, height, color and text default by type; prefer text.create, sticky.create, arrow.create, sticker.create, shape.create, region.create or container.create for common elements.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -2493,31 +3584,36 @@
                 ]
               },
               "x": {
+                "description": "Board X coordinate. Optional on lines when both from and to are provided.",
                 "type": "number",
                 "minimum": -10000000,
                 "maximum": 10000000
               },
               "y": {
+                "description": "Board Y coordinate. Optional on lines when both from and to are provided.",
                 "type": "number",
                 "minimum": -10000000,
                 "maximum": 10000000
               },
               "width": {
+                "description": "Logical width in board units (optional; defaults by type/shape or line endpoints).",
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "maximum": 100000
               },
               "height": {
+                "description": "Logical height in board units (optional; defaults by type/shape, auto-estimated for text, or computed from line endpoints).",
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "maximum": 100000
               },
               "color": {
-                "description": "Theme-relative drawing hue (for example palette:blue) or custom hexadecimal color. Text uses ink, regions use fill, and lines use stroke.",
+                "description": "Theme-relative drawing hue (for example palette:blue) or custom hexadecimal color. Text uses ink, regions use fill, and lines use stroke. Defaults by type when omitted.",
                 "type": "string",
                 "pattern": "^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|palette:(?:neutral|slate|sage|green|teal|cyan|blue|indigo|violet|plum|rose|red|clay|amber|gold))$"
               },
               "text": {
+                "description": "Text or label content (defaults to \"\").",
                 "type": "string",
                 "maxLength": 20000
               },
@@ -2644,7 +3740,7 @@
                 "maximum": 64
               },
               "textSizing": {
-                "description": "Sizing mode for a Text block. The Canvas fits height as text or type styling changes in auto mode. Omit to keep fixed geometry.",
+                "description": "Sizing mode for a Text block. The Canvas fits height as text or type styling changes in auto mode. Omitting both textSizing and height defaults non-sticker Text blocks to auto; omitting textSizing with an explicit height keeps fixed geometry.",
                 "enum": [
                   "auto",
                   "fixed"
@@ -2981,15 +4077,9 @@
               }
             },
             "required": [
-              "type",
-              "x",
-              "y",
-              "width",
-              "height",
-              "color",
-              "text"
+              "type"
             ],
-            "description": "Board-local text, region/shape or line. from/to must occur together on lines. Attached targets must be same-board active placements or non-line decorations; fallback is used only if target later detaches. Omitted region shape preserves existing colored-area behavior."
+            "description": "Board-local text, region/shape or line. from/to must occur together on lines (and compute x/y/width/height automatically when omitted). Attached targets must be same-board active placements or non-line decorations; fallback is used only if target later detaches. Omitted region shape preserves existing colored-area behavior."
           },
           "containerId": {
             "type": "string",
@@ -3013,13 +4103,27 @@
         {
           "boardId": "release-review",
           "decoration": {
+            "type": "text",
+            "text": "## Summary\n- [ ] Check mobile layout\n- [x] Verify exports",
+            "x": 120,
+            "y": 80
+          }
+        },
+        {
+          "boardId": "release-review",
+          "decoration": {
+            "type": "region",
+            "shape": "rectangle",
+            "text": "Keep navigation calm on mobile",
+            "x": 420,
+            "y": 120
+          }
+        },
+        {
+          "boardId": "release-review",
+          "decoration": {
             "id": "approval",
             "type": "line",
-            "x": 0,
-            "y": 0,
-            "width": 300,
-            "height": 100,
-            "color": "#627351",
             "text": "Review",
             "endArrow": true,
             "from": {
