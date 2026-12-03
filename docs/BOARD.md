@@ -3,10 +3,11 @@
 For a schema 2 board, the authoritative arrangement is its document in the external
 workspace metadata directory. Items are canonical documents; placements reference
 them. Resource files may remain in this folder or another named root. Use the
-selected app's `workspace show` and `workspace op` commands, preserve stable IDs,
+selected app's tools as its `docs/QUICKREF.md` shows, preserve stable IDs,
 and read `docs/PROTOCOL.md` before moves, references or review edits. Removing a
 placement or deleting Tinka metadata never deletes its files. Notes/stars/status
 are shared across references; placement geometry and local archive state are not.
+A schema 2 board's cover is its owner item's preview, not `board.json`'s `cover`.
 
 The legacy folder guide below remains applicable to unmigrated boards and to the
 source material preserved by migration. Do not rewrite legacy manifests to make

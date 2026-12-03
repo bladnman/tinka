@@ -119,7 +119,7 @@ Or copy [`examples/first-steps`](examples/first-steps) into the external boards 
 
 New workspaces and boards start empty. Reference boards and starter experiments are optional. Legacy boards retain their copyable removal prompts. In schema 2 workspaces, removal changes metadata and keeps resource files.
 
-Each board can have its own cover image instead of the default paper artwork. Use **Change cover…** for an agent prompt, or set `"cover": "assets/cover.svg"` in that board's `board.json`. A **1200 × 600** image is recommended; see [cover images](docs/PROTOCOL.md#board-cover-image) for the file and design guidance.
+Each board can have its own cover image instead of the default paper artwork. On a workspace board, the cover is its owner item's preview: give the `ownerItemId` from `board.get` a preview with `item.update` (see the [quick reference](docs/QUICKREF.md)). On a legacy board, use **Change cover…** for an agent prompt, or set `"cover": "assets/cover.svg"` in that board's `board.json`. A **1200 × 600** image is recommended; see [cover images](docs/PROTOCOL.md#board-cover-image) for the file and design guidance.
 
 On a schema-2 nested board, select representative items and choose **Show on
 parent…** to place the same work beside its round on a parent board. The source
@@ -648,13 +648,15 @@ stream and runtime identity. Healthy connections do not poll workspace documents
 
 ## If you're an agent
 
-Read [the agent guide](docs/AGENT.md), [folder protocol](docs/PROTOCOL.md),
-the project's `TINKA.md`, and the selected board's `AGENTS.md`. The app includes
-all version-specific instructions. Browser prompts identify this installation's
+Read the project's `TINKA.md` and the [quick reference](docs/QUICKREF.md); for
+everyday board work they are enough. Open [the agent guide](docs/AGENT.md) or
+[folder protocol](docs/PROTOCOL.md) for the tasks the quick reference's last
+section names, and a board's `AGENTS.md` if it has one. The app includes all
+version-specific instructions. Browser prompts identify this installation's
 app, config, boards and instruction paths; they do not require a skill.
 
-New boards carry portable instructions. Add them to an older board without
-replacing an existing guide:
+Legacy board folders carry portable instructions. Add them to an older board
+without replacing an existing guide:
 
 ```sh
 node /absolute/app/cli.mjs board guide board-slug --config /absolute/config.json

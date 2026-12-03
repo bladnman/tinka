@@ -3,6 +3,10 @@
 Tinka works through ordinary folders and JSON; no separate skill is needed once Tinka is in a project.
 Use this installation's README and protocol as the authority for its version.
 
+For everyday board work (start, boards, items, status, previews, drawing tools,
+pictures and comments), [QUICKREF.md](QUICKREF.md) is enough. Read this guide
+and the protocol for the tasks its last section names.
+
 ## Find this project's boards
 
 Read the project's `AGENTS.md` and `TINKA.md`. A portable project has a visible
@@ -244,8 +248,9 @@ node /absolute/app/cli.mjs tools call board.get --config /absolute/config.json \
   --json '{"boardId":"release-review"}'
 ```
 
-`tools list` returns the full `{schemaVersion,name,tools}` catalog; each entry has
-name, description and inputSchema. All named tools use `tools call NAME` with
+`tools list` returns the full `{schemaVersion,name,tools}` catalog (about 200 KB);
+each entry has name, description and inputSchema. Prefer `tools list --summary`
+and `tools describe NAME`. All named tools use `tools call NAME` with
 `--json` or `--file`. Existing CLI and `workspace op` aliases remain supported.
 HTTP uses GET `/api/tools` and POST `/api/tools/call` `{name,arguments}` with
 normal runtime identity/origin guards. Local file-path imports are CLI-only;
@@ -434,8 +439,9 @@ complete backup and use a compatible app when restoring such work.
 
 ## Schema 2 agent operations
 
-Read [the workspace protocol](PROTOCOL.md#schema-2-workspace) before changing an
-initialized workspace. Use `workspace show` or GET `/api/workspace` to obtain IDs,
+For everyday item, drawing and comment work, [QUICKREF.md](QUICKREF.md) is
+enough; read [the workspace protocol](PROTOCOL.md#schema-2-workspace) before
+migrating, moving or reorganizing work, or making guarded edits. Use `workspace show` or GET `/api/workspace` to obtain IDs,
 board membership, resource roots and the current revision. Use `workspace op`
 instead of hand-editing transaction metadata. After migration, original board
 AGENTS guides, rounds, status and note files are historical snapshots. Follow the
@@ -444,8 +450,17 @@ manifest writes; those writes do not update canonical metadata. Prototype files
 and assets remain live editable resources. `board create` creates a graph board
 when initialized and a legacy folder otherwise; the workspace tools cannot use a
 legacy folder until `workspace migrate --dry-run`, then `--apply`, so in a new
-project create boards with `tools call board.create`. `status --board BOARD ITEM_ID STATE`
+project create boards with `tools call board.create`. `status --board BOARD ITEM_ID STATE [MESSAGE]`
 updates an initialized item's status; migrated `ROUND/CONCEPT` keys also work.
+
+Build states: `reserved` means a slot is claimed and nothing is ready to see;
+`building` means work is in progress; `review` means it is runnable and needs
+evaluation; `ready` means it was evaluated. The `status` command takes those four.
+`item.update` with `patch:{build:{state,message}}` also accepts `draft`,
+`complete` and `blocked`, and replaces the whole `build` object. New items are
+`ready` unless created with a `build` state, so give unfinished work a truthful
+state. Reserved and building items cannot be opened, and board covers show their title
+instead of a preview.
 
 Register the project-controlled resource folder once through `updateWorkspace`,
 then reference files by `{rootId,path}`. Keep file payloads, app processes and
@@ -460,8 +475,8 @@ backup/rollback and note lineage. No operation authorizes deleting resource file
 
 ## Build and review
 
-Read [PROTOCOL.md](PROTOCOL.md) and the board's own `AGENTS.md`. Create only the
-requested content, register concept slots before work, preserve earlier rounds,
+For round and experiment work, read [PROTOCOL.md](PROTOCOL.md) and the board's
+own `AGENTS.md` if it has one. Create only the requested content, register concept slots before work, preserve earlier rounds,
 stable IDs and notes, and use truthful build states. Each experiment stands
 alone, with target-product styling, assets and handoff instructions. Check its
 actual interaction before marking it ready. When delegating, give workers
@@ -483,14 +498,14 @@ not evidence that the work can be understood on the board.
 
 For new visual comparisons, `createItem` (including `item.create` and the Add
 form) defaults HTML, images, video, PDF, Markdown and saved-image previews to
-**Full preview**, 720 × 560 board units. A natural-size 360 × 650 viewport needs a 388 × 704 placement including the 14-unit host insets and 40-unit title row; existing saved sizes still fit the complete preview. Title-only ideas keep Compact card.
+**Full preview**, 720 × 560 board units. A panel adds 14-unit side and bottom insets and a 40-unit title row, so a placement 28 units wider and 54 taller than its viewport shows it at full size: a natural-size 360 × 650 viewport needs a 388 × 704 placement. Smaller saved sizes still fit the complete preview, scaled down. Title-only ideas keep Compact card.
 Explicit `placement.presentation.mode` and width/height always win. Existing
 placements are never resized or converted when the app changes.
 
 For detailed designs, declare the actual design viewport and size the placement
-to make its text readable: a 1000 × 720 design can use `width:1002,height:766,
+to make its text readable: a 1000 × 720 design uses `width:1028,height:774,
 presentation:{mode:"panel",viewport:{width:1000,height:720}}`. Start related
-comparisons with 40–60 units between their edges (for example x 0, 1060 and 2120),
+comparisons with 40–60 units between their edges (for example x 0, 1080 and 2160),
 then inspect at 100% zoom and at a narrow browser width. Let Canvas scroll to the
 work; do not shrink a whole collection until every preview becomes unreadable.
 Use a saved image when an application cannot render a useful embedded preview.
@@ -512,7 +527,10 @@ membership or arrangement; revisit the featured selection when the work changes.
 A composed cover can help explain a round or recognize a board, but should not
 replace readable work where comparison matters. For schema-2 boards an explicit
 preview belongs to the board's owner item; changing an old `board.json` does not
-update a migrated workspace. Legacy boards use the optional board-relative cover
+update a migrated workspace. Its Home card shows that preview, or else a collage
+of the board's first four tiles. Take `ownerItemId` from `board.get`, then
+`item.update {"itemId":"OWNER_ITEM_ID","patch":{"preview":{"resource":{"rootId":"renders","path":"covers/board.png"}}}}`
+(`"preview":null` returns to the collage). Any item takes the same preview patch. Legacy boards use the optional board-relative cover
 in [Board cover image](PROTOCOL.md#board-cover-image). Preserve existing covers.
 For an unavailable or unsupported preview, use an honest fallback or a suitable
 saved image; never invent a result or hide important missing context. Avoid

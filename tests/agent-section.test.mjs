@@ -229,6 +229,8 @@ Keep comparison notes concise and link to the exact placement.`;
     assert.match(text,/node tinka\/app\/cli\.mjs inbox --config tinka\/local\/config\.json/);
     assert.match(text,/Never resolve\na person's comment/);
     assert.match(text,/Before finishing any Tinka task, check the inbox once\./);
+    assert.match(text,/read the installed app's\n\[quick reference\]\(tinka\/app\/docs\/QUICKREF\.md\)/);
+    assert.doesNotMatch(text,/Before editing boards, read their/);
     assert.match(text,/run `inbox --watch` in the background/);
     assert.match(text,/Tinka checks once a day for newer releases/);
     assert.match(text,/To update a running or installed copy at any time, run\n`node tinka\/app\/cli\.mjs update --config tinka\/local\/config\.json` \(or\n`node tinka\/setup\.mjs`\)/);
@@ -258,4 +260,16 @@ Keep comparison notes concise and link to the exact placement.`;
   }finally{
     for(const fixture of [fresh,pureCustom,mixedCustom,crlfMixed,unmatchedGuide])await fixture.done();
   }
+});
+
+test('an older marked TINKA.md section is replaced by the quick-reference wording',async()=>{
+  // The 1.12-1.13 text sent agents to read AGENT.md and PROTOCOL.md before any board edit.
+  const older=`${TINKA_START}\n## Open or return to this project's boards\n\nBefore editing boards, read their \`AGENTS.md\` and the installed app's\n[agent guide](tinka/app/docs/AGENT.md) and [protocol](tinka/app/docs/PROTOCOL.md).\n${TINKA_END}`;
+  const marked=await project({'TINKA.md':`# Our notes\n\n${older}\n\n## Ours\n\nKeep this.\n`});
+  try{
+    await marked.init();
+    const text=await marked.read('TINKA.md');
+    assert.equal(text,`# Our notes\n\n${GUIDE_BLOCK}\n\n## Ours\n\nKeep this.\n`);
+    assert.match(text,/tinka\/app\/docs\/QUICKREF\.md/);
+  }finally{await marked.done();}
 });
