@@ -185,4 +185,5 @@ highlights and editing controls"); legacy boards ("Legacy boards" to "Remove an
 item"); HTTP ("HTTP and concurrent agents"). AGENT: show on parent ("Make the
 work visible"); pinned comments ("Working your comment inbox"); containers,
 groups, stacking ("Basic vs. advanced Tinka tools"); install and updates
-("Install and upgrade").
+("Install and upgrade"); old history in TINKA.md ("Moving old history out of
+TINKA.md").

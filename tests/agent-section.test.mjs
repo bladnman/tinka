@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {main as cli} from '../cli.mjs';
-import {TINKA_SECTION,TINKA_START,TINKA_END,PREVIOUS_TINKA_SECTIONS,tinkaBlock,tinkaGuideBlock} from '../lib/project.mjs';
+import {TINKA_SECTION,TINKA_START,TINKA_END,TINKA_HISTORY_NOTICE,PREVIOUS_TINKA_SECTIONS,tinkaBlock,tinkaGuideBlock} from '../lib/project.mjs';
 
 const [ONE_LINER,UNMARKED_0_7_6]=PREVIOUS_TINKA_SECTIONS;
 const BLOCK=tinkaBlock();
@@ -272,4 +272,35 @@ test('an older marked TINKA.md section is replaced by the quick-reference wordin
     assert.equal(text,`# Our notes\n\n${GUIDE_BLOCK}\n\n## Ours\n\nKeep this.\n`);
     assert.match(text,/tinka\/app\/docs\/QUICKREF\.md/);
   }finally{await marked.done();}
+});
+
+test('old app history outside the TINKA.md markers prints one notice and is never changed',async()=>{
+  const sha='8a298b32fe2085a635a3e9f46b486d4f56216f66c5781c77b15e9b5f674411d7';
+  const history=`## Local candidate · 0.6.5\n\nZIP SHA-256:\n\`${sha}\`.\n`;
+  const older=`${TINKA_START}\n## Open or return to this project's boards\n\nOlder text.\n${TINKA_END}`;
+  const cases=[
+    ['checksum',`# Notes\n\n${GUIDE_BLOCK}\n\n${history}`,true],
+    ['package name, older block',`# Notes\n\n${older}\n\n## Published\n\nKept tinka/packages/tinka-v0.7.10.zip for restore.\n`,true],
+    ['clean',`# Notes\n\n${GUIDE_BLOCK}\n\n## Ours\n\nOffline bundles stay in tinka/packages/. Commit ${sha.slice(0,40)}.\n`,false],
+    ['pointer only',`# Notes\n\n${GUIDE_BLOCK}\n\nPast app versions, checksums and upgrade notes are in [tinka/HISTORY.md](tinka/HISTORY.md).\n`,false]
+  ];
+  const outsideOf=text=>{const from=text.indexOf(TINKA_START),to=text.indexOf(TINKA_END)+TINKA_END.length;return [text.slice(0,from),text.slice(to)];};
+  for(const [name,content,expected] of cases){
+    const fixture=await project({'TINKA.md':content});
+    try{
+      const message=await fixture.init();
+      const notices=message.split('\n').filter(line=>line.includes('Moving old history out of TINKA.md'));
+      assert.equal(notices.length,expected?1:0,`${name}: ${message}`);
+      if(expected)assert.equal(notices[0],TINKA_HISTORY_NOTICE);
+      const after=await fixture.read('TINKA.md');
+      assert.deepEqual(outsideOf(after),outsideOf(content),`${name}: bytes outside the markers changed`);
+      assert(after.includes(GUIDE_BLOCK),name);
+    }finally{await fixture.done();}
+  }
+  // A file with history but no complete marker pair stays silent and untouched.
+  const unmatched=await project({'TINKA.md':`# Notes\n\n${TINKA_START}\n${history}`});
+  try{
+    assert.doesNotMatch(await unmatched.init(),/Moving old history/);
+    assert.equal(await unmatched.read('TINKA.md'),`# Notes\n\n${TINKA_START}\n${history}`);
+  }finally{await unmatched.done();}
 });

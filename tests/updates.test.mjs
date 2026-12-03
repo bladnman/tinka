@@ -481,3 +481,18 @@ test('silent automatic updates pause for major releases while explicit CLI updat
   assert.equal((await json(path.join(f.app, 'package.json'))).version, majorVersion);
   assert.equal('version' in await json(path.join(f.project, 'tinka/project.json')), false);
 });
+
+test('update now names old app history left outside the TINKA.md markers without changing it; status stays quiet', async t => {
+  const f = await fixture(t);
+  const guide = path.join(f.project, 'TINKA.md');
+  const before = `${await readFile(guide, 'utf8')}\n## Published 0.7.10\n\nZIP SHA-256: \`${'ab'.repeat(32)}\`.\n`;
+  await writeFile(guide, before);
+  const upToDate = async () => ({version: priorVersion});
+  const now = await withAppLock(f.app, lockToken => updateCommand(f.config, 'now', undefined, {context: f.context, fetchLatest: upToDate, lockToken}));
+  assert.match(now.message, /\(up to date\)\.\nTINKA\.md has old app history .*"Moving old history out of TINKA\.md"/);
+  assert.doesNotMatch((await updateCommand(f.config, 'status', undefined, {context: f.context})).message, /old app history/);
+  assert.equal(await readFile(guide, 'utf8'), before);
+  await writeFile(guide, before.replace(/\n## Published[\s\S]*$/, '\nPast app versions are in [tinka/HISTORY.md](tinka/HISTORY.md).\n'));
+  const clean = await withAppLock(f.app, lockToken => updateCommand(f.config, 'now', undefined, {context: f.context, fetchLatest: upToDate, lockToken}));
+  assert.doesNotMatch(clean.message, /old app history/);
+});

@@ -645,3 +645,28 @@ supported within 16 columns/200 rows. Do not reuse legacy offsets against the ne
 table extraction: read status, retain history and select current facts. Missing
 model remains compatible for unchanged extraction; changed table extraction is
 uncertain/stale, and unknown saved models are unverified. Source bytes are unchanged.
+
+### Moving old history out of TINKA.md
+
+Older projects may keep dated app history (release and upgrade notes, pins,
+checksums) outside the `TINKA.md` markers. `setup.mjs`,
+`tinka-install.mjs --project` and `update now` print a one-line notice when a
+64-character checksum or a `tinka-vX.Y.Z….zip` name appears there; Tinka never
+changes text outside the markers. Install facts live in
+`tinka/app/INSTALLATION.json`, archives and `.sha256` sidecars in
+`tinka/packages/`, rollback copies in `tinka/.app.backup-*`, receipts in
+`tinka/local/`. Ask the project owner before moving it:
+
+1. If the project is not in Git, copy `TINKA.md` aside first.
+2. Move history sections word for word to `tinka/HISTORY.md`, under a line
+   saying where they came from. From mixed sections move only dated changelog
+   passages; leave undated app-feature notes and unclear passages, and list them.
+3. Leave one pointer line, such as: Past app versions, checksums and upgrade
+   notes are in [tinka/HISTORY.md](tinka/HISTORY.md).
+4. Keep the markers' contents, start, board-choice and workflow sections, and
+   anything other files link to (search for `TINKA.md#`).
+5. In moved Markdown links, prefix project paths with `../` and point anchors at
+   `../TINKA.md#…`; leave code spans and URLs as written.
+6. Delete nothing under `tinka/packages/`, `tinka/.app.backup-*` or `tinka/local/`.
+7. Check: marker bytes unchanged, every old checksum is in `TINKA.md` or
+   `HISTORY.md`, links resolve, no checksum or package name is outside the markers.
