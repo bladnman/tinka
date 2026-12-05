@@ -80,12 +80,20 @@ try{
     }
   });
 
+  // The drawing toolbar's colour button opens the palette; try swatches until the saved colour changes.
+  const recolour=async(page,id,ids)=>{
+    await page.locator('.whiteboard-toolbar [data-whiteboard-action="drawing-color"]').click();
+    const swatches=page.locator('[data-color-swatches] [data-swatch]:visible');await swatches.first().waitFor();
+    for(let i=0;i<3;i++){
+      await swatches.nth(i).click();
+      if(await until(async()=>{const all=await Promise.all(ids.map(d=>deco(id,d)));return !!all.every(d=>d?.color&&d.color!=='#f6e6a4'&&d.color===all[0].color);},2500)===true)return (await deco(id,ids[0])).color;
+    }
+    return null;
+  };
   await run('A colour change and a delete each undo and redo',async(page,id)=>{
     await select(page,'s1');
-    await page.locator('.whiteboard-toolbar [data-whiteboard-action="text-appearance"]').click();
-    const swatch=page.locator('.whiteboard-menu [data-whiteboard-action="color"]:not([aria-pressed="true"])').first();
-    const color=await swatch.getAttribute('data-value');await swatch.click();
-    assert.ok(await until(async()=>(await deco(id,'s1')).color===color),'colour saved');
+    const color=await recolour(page,id,['s1']);
+    assert.ok(color,'colour saved');
     await page.keyboard.press('Escape');await page.mouse.click(1100,820);
     await history(page,'undo');
     assert.ok(await until(async()=>(await deco(id,'s1')).color==='#f6e6a4'),'Undo restores the colour');
@@ -99,10 +107,8 @@ try{
 
   await run('A multi-select colour change is one step',async(page,id)=>{
     await select(page,'s1');await page.keyboard.down('Shift');await select(page,'s2');await page.keyboard.up('Shift');
-    await page.locator('.whiteboard-toolbar [data-whiteboard-action="text-appearance"]').click();
-    const swatch=page.locator('.whiteboard-menu [data-whiteboard-action="color"]:not([aria-pressed="true"])').first();
-    const color=await swatch.getAttribute('data-value');await swatch.click();
-    assert.ok(await until(async()=>(await deco(id,'s1')).color===color&&(await deco(id,'s2')).color===color),'both recoloured');
+    const color=await recolour(page,id,['s1','s2']);
+    assert.ok(color&&(await deco(id,'s2')).color===color,'both recoloured');
     await page.keyboard.press('Escape');await page.mouse.click(1100,820);
     await history(page,'undo');
     assert.ok(await until(async()=>(await deco(id,'s1')).color==='#f6e6a4'&&(await deco(id,'s2')).color==='#f6e6a4'),'one Undo restores both');

@@ -55,7 +55,7 @@ try{
  assert.ok(copies[0].types.includes('application/x-tinka-placements+json'),JSON.stringify(copies[0].types));
  const envelope=JSON.parse(copies[0].text.slice(copies[0].text.indexOf('\n')+1));
  assert.equal(envelope.placements.length,1);assert.equal(envelope.placements[0].id,first.placementIds[0]);
- await page.locator('#workspace-toast').filter({hasText:'Copied 1 Tinka'}).waitFor();
+ await page.locator('#workspace-toast').filter({hasText:'Copied selection.'}).waitFor();
  assert.equal(writes.length,before);
  // 3. Board keys pressed while focus sits on an Inspector button do not act on the board.
  const count=await active();
@@ -66,12 +66,14 @@ try{
  assert.equal(await selected(),1,'Select-all ignored while focus is in the Inspector');
  assert.equal(writes.length,before,'No removal or duplicate from Inspector focus');assert.equal(await active(),count);
  // 4. Inspector Undo is also an explicit command: undo a keyboard removal from the Inspector.
+ // Structural writes may arrive wrapped as {type:'guarded',operation}.
+ const opType=body=>body?.type==='guarded'?body.operation?.type:body?.type;
  await page.locator('#board-info-toggle').click();await page.locator('#board-info').waitFor({state:'hidden'});
  await page.locator('#viewport').focus();
- const removed=page.waitForResponse(r=>r.url().endsWith('/api/operations')&&r.request().postDataJSON()?.type==='remove'&&r.status()===200);
+ const removed=page.waitForResponse(r=>r.url().endsWith('/api/operations')&&opType(r.request().postDataJSON())==='remove'&&r.status()===200);
  await page.keyboard.press('Delete');await removed;assert.equal(await active(),count-1);
  await openInspector();await page.locator('#workspace-undo:not([disabled])').waitFor();
- const restored=page.waitForResponse(r=>r.url().endsWith('/api/operations')&&r.request().postDataJSON()?.type==='restoreMovement'&&r.status()===200);
+ const restored=page.waitForResponse(r=>r.url().endsWith('/api/operations')&&opType(r.request().postDataJSON())==='restoreMovement'&&r.status()===200);
  await page.locator('#workspace-undo').click();await restored;
  await page.waitForFunction(()=>document.querySelectorAll('.workspace-card[data-placement]').length===2);assert.equal(await active(),count);
  assert.deepEqual(errors,[]);
