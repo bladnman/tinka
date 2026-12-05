@@ -639,6 +639,8 @@ const readerResource = new ReaderResourceSurface($('active-reader'), {
   onImageSize: (width, height) => readerCanvas.setResourceSize(width, height),
 });
 function syncReaderZoom(view) {
+  // A fitted view can change its default fit with the stage's shape (a resize, a late image size).
+  if (readerCanvas.fitted) renderFitControls();
   const percent = Math.round(view.zoom * 100);
   const toggle = $('reader-zoom-toggle');
   if (toggle.textContent !== `${percent}%`) { toggle.textContent = `${percent}%`; toggle.setAttribute('aria-label', `Zoom ${percent}%, zoom and view options`); }
@@ -661,10 +663,36 @@ function sendPreferences() {
 }
 
 // Fit width for pages and documents (their width in view, from the top; pan or scroll for the
-// rest); Fit page for images, PDFs, video and other media (all of it in view).
+// rest). Images, PDFs, video and other media fit the page (all of it in view), unless their
+// shape is page-like and tall, as a document saved as one long image is: those fit their width
+// too (ReaderCanvas.defaultFit, shapeFit in reader-canvas.js). The % menu offers both fits.
 const FIT_WIDTH_KINDS = new Set(['html', 'markdown', 'note', 'text', 'url']);
 function readerFitMode() {
   return active && FIT_WIDTH_KINDS.has(descriptor(active, currentVariant()).kind) ? 'width' : 'page';
+}
+const FIT_NAMES = { width: 'Fit width', page: 'Fit page' };
+const setText = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+const setAttr = (element, name, value) => { if (element.getAttribute(name) !== value) element.setAttribute(name, value); };
+// The pill's Fit names this Tinka's default fit (F, ⇧1); the % menu offers both, the other on ⇧2,
+// and marks the one the fitted view uses.
+function renderFitControls() {
+  const fallback = readerCanvas.defaultFit(), byWidth = fallback === 'width', fitName = FIT_NAMES[fallback];
+  const fit = $('reader-fit');
+  setText(fit.querySelector('.fit-label'), fitName);
+  setAttr(fit, 'aria-label', fitName);
+  const title = readerView.size === 'fill'
+    ? `Show it at its saved size, ${byWidth ? 'fitted to the width' : 'all of it in view'} (F or ⇧1)`
+    : byWidth ? 'Fit the width in view, from the top; pan or scroll for the rest (F or ⇧1)' : 'Fit all of this Tinka in view (F or ⇧1)';
+  if (fit.title !== title) fit.title = title;
+  const current = readerCanvas.fitted && !readerCanvas.fill ? readerCanvas.currentFit() : null;
+  document.querySelectorAll('#reader-zoom-menu [data-reader-fit]').forEach(item => {
+    const mode = item.dataset.readerFit, preset = mode === fallback;
+    setAttr(item, 'aria-pressed', String(mode === current));
+    setAttr(item, 'aria-keyshortcuts', preset ? 'F Shift+1' : 'Shift+2');
+    setText(item.querySelector('kbd'), preset ? 'F' : '⇧2');
+    const tip = `${mode === 'width' ? 'Its width in view, from the top' : 'All of it in view'}${preset ? ' · the default here (F or ⇧1)' : ' (⇧2)'}`;
+    if (item.title !== tip) item.title = tip;
+  });
 }
 
 // HTML can fill the window below the header, laid out at its real size, as Open standalone shows it.
@@ -685,17 +713,13 @@ function renderSizeControls() {
     fill.hidden = !fillable;
     fill.setAttribute('aria-pressed', String(size === 'fill'));
   }
-  const byWidth = readerFitMode() === 'width', fitName = byWidth ? 'Fit width' : 'Fit page';
-  const fit = $('reader-fit');
-  fit.querySelector('.fit-label').textContent = fitName;
-  fit.setAttribute('aria-label', fitName);
-  fit.title = size === 'fill'
-    ? `Show it at its saved size, ${byWidth ? 'fitted to the width' : 'all of it in view'} (F or ⇧1)`
-    : byWidth ? 'Fit the width in view, from the top; scroll for the rest (F or ⇧1)' : 'Fit all of this Tinka in view (F or ⇧1)';
-  $('reader-fit-item-label').textContent = fitName;
+  renderFitControls();
   $('custom-size').textContent = customText;
   $('reader-zoom-toggle').title = `Zoom and view · Window: ${SIZE_NAMES[size]}${size === 'custom' ? ` ${customText}` : ''}${variant ? ` · Version: ${variant.name}` : ''}`;
 }
+
+// The fit that is not this Tinka's default, offered on ⇧2.
+function otherFit() { return readerCanvas.defaultFit() === 'width' ? 'page' : 'width'; }
 
 function setReaderSize(size) {
   const viewer = $('reader-window');
@@ -814,7 +838,7 @@ function loadRevision({ focus = false } = {}) {
   readerCanvas.fitted = true;
   const kind = descriptor(active, variant).kind;
   const viewport = active.placement?.presentation?.viewport;
-  readerCanvas.fitMode = readerFitMode();
+  readerCanvas.setFitMode(readerFitMode());
   // Documents retain native scrolling; visual resources use their authored viewport.
   readerCanvas.setResourceSize(...(['html', 'image'].includes(kind)
     ? [viewport?.width || 1000, viewport?.height || 720] : [null, null]));
@@ -940,7 +964,7 @@ function openReader(key, revision = null, { history: mode = 'push', focus = 'tin
     setNotesOpen(notesOpen, { focus: false });
   }
   // Each Tinka or version opens in its default view: HTML fills the window, other kinds fit
-  // (images and PDFs all of them, documents their width).
+  // (documents and page-like tall images their width, other images, PDFs and video all of them).
   // A chosen Window size (Compact, Standard, Wide, Custom) carries over while stepping.
   if (opening || ['fill', 'fit'].includes(readerView.size)) setReaderSize('fill');
   renderRevisionOptions();
@@ -1179,7 +1203,8 @@ function readerShortcuts() {
     <dt>← · →</dt><dd>Previous · next, while Tinka (not the content) has focus</dd>
     <dt>${MOD}↑ · Escape</dt><dd>Up to the board</dd>
     <dt>${MOD}↓</dt><dd>Down into this Tinka's own board, when it has one</dd>
-    <dt>F · Shift-1</dt><dd>Fit: a page or document to its width, an image or PDF whole</dd>
+    <dt>F · Shift-1</dt><dd>Fit: a page, document or tall page-like image to its width; other images, PDFs and video whole</dd>
+    <dt>Shift-2</dt><dd>The other fit: Fit page where the default is Fit width, and the reverse</dd>
     <dt>Shift-0 · + · −</dt><dd>Zoom to 100% · zoom in · zoom out</dd>
     <dt>⌘/Ctrl-scroll · pinch</dt><dd>Zoom the Tinka, also over local content; the page never zooms</dd>
     <dt>Drag the background · Space-drag</dt><dd>Pan</dd>
@@ -1203,6 +1228,7 @@ function runReaderCommand(command, { fromFrame = false } = {}) {
   if (command === 'up') { closeReader(); return true; }
   if (command === 'down') return goDown();
   if (command === 'fit') { readerCanvas.fit(); return true; }
+  if (command === 'fit-other') { readerCanvas.fit(otherFit()); return true; }
   if (command === 'actual-size') { readerCanvas.zoomTo(1); return true; }
   if (command === 'zoom-in') { readerCanvas.zoomTo(readerCanvas.view.zoom * 1.25); return true; }
   if (command === 'zoom-out') { readerCanvas.zoomTo(readerCanvas.view.zoom / 1.25); return true; }
@@ -2127,7 +2153,7 @@ $('reader-zoom-menu').addEventListener('click', event => {
   if (zoomChoice) {
     setReaderMenuOpen(false, { focus: true });
     const choice = zoomChoice.dataset.readerZoom;
-    if (choice === 'fit') readerCanvas.fit(); else if (choice === 'fill') setReaderSize('fill'); else readerCanvas.zoomTo(Number(choice));
+    if (choice === 'fit') readerCanvas.fit(zoomChoice.dataset.readerFit); else if (choice === 'fill') setReaderSize('fill'); else readerCanvas.zoomTo(Number(choice));
   }
   if (size) setReaderSize(size.dataset.size);
   if (light) setTheme(light.dataset.readerLight);

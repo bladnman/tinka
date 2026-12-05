@@ -1,9 +1,11 @@
 // The opened Tinka's canvas: the content window is a sheet on a plane that pans and
 // zooms like a board. ⌘/Ctrl-scroll and pinch zoom the sheet about the pointer; the
 // page and Tinka's own chrome never zoom. Fit returns to the fitted view, never past 100%:
-// Fit width for pages and documents (the window's width in sight, from its top; pan or
-// scroll for the rest) and Fit page for images, PDFs and video (the whole window in sight).
-// Back returns to the view before that fit.
+// Fit width (the window's width in sight, from its top; pan or scroll for the rest) or Fit
+// page (the whole window in sight). Pages and documents default to Fit width; images, PDFs
+// and video to Fit page unless they are page-like and tall (`shapeFit`). Either can be
+// chosen (`fit(mode)`); plain Fit returns to the default. Back returns to the view before
+// that fit.
 // Canvas zoom magnifies a fixed-size window; it never reflows it (Window and Type size do).
 // Fill (HTML's default) is the other view: the window is the whole stage, so the page lays
 // out at the real available size as it does standalone, and zoom there is the browser's own
@@ -15,6 +17,18 @@ import {clampZoom, sameView, wheelZoomFactor} from './canvas-zoom.js';
 
 // A fitted Tinka shows its window at its true size or smaller.
 export const READER_FIT_MAX_ZOOM = 1;
+// The default fit for images, PDFs, video and other media, by shape. Fit page, unless the
+// surface is page-like and tall: at least TALL_ASPECT times as tall as it is wide (taller
+// than any phone screen, so screenshots and portrait photos still show whole) and Fit page
+// would show it at under TALL_SCALE of the scale Fit width would (so a small tall image that
+// nearly fits still shows whole). A rendered document saved as one long image, say
+// 2344 × 6441, then opens at its width from the top (61% in a 1440-wide stage), not 13% whole.
+export const TALL_ASPECT = 2.5, TALL_SCALE = .5;
+export function shapeFit(room, width, height) {
+  if (![room?.width, room?.height, width, height].every(n => Number.isFinite(n) && n > 0)) return 'page';
+  const byWidth = Math.min(READER_FIT_MAX_ZOOM, room.width / width), byPage = Math.min(byWidth, room.height / height);
+  return height >= TALL_ASPECT * width && byPage < TALL_SCALE * byWidth ? 'width' : 'page';
+}
 // A filled page zooms over the browser's own page-zoom range (25%–500%): its layout size is the
 // stage divided by the zoom, so the range also bounds how large a page Tinka asks it to lay out.
 export const FILL_MIN_ZOOM = .25, FILL_MAX_ZOOM = 5;
@@ -78,8 +92,11 @@ export class ReaderCanvas {
     this.view = { zoom: 1, x: 0, y: 0 };
     this.fitted = true;
     this.fill = false;
-    // 'width' fits the window's width (pages, documents); 'page' fits all of it (images, PDFs).
+    // The kind's rule: 'width' always fits the window's width (pages, documents); 'page'
+    // fits all of it unless its shape is page-like and tall (images, PDFs, video; shapeFit).
     this.fitMode = 'page';
+    // A fit the person chose from the % menu (or ⇧2) for this Tinka, else null: the default.
+    this.fitChoice = null;
     this.backView = null;
     this.glide = 0;
     this.pointers = new Map();
@@ -129,12 +146,24 @@ export class ReaderCanvas {
     this.stage.style.setProperty('--reader-fit-w', `${width}px`);
     this.stage.style.setProperty('--reader-fit-h', `${height}px`);
   }
+  // The stage room a fitted window has.
+  fitRoom() {
+    const { width, height } = this.area(), i = this.insets();
+    return { width: width - i.left - i.right, height: height - i.top - i.bottom };
+  }
+  // The fit Fit (F, ⇧1) returns to: the kind's rule, and for media its shape.
+  defaultFit() {
+    return this.fitMode === 'width' ? 'width' : shapeFit(this.fitRoom(), this.sheet.offsetWidth, this.sheet.offsetHeight);
+  }
+  // The fit in use: the person's choice, else the default.
+  currentFit() { return this.fitChoice || this.defaultFit(); }
+  // A new Tinka or version starts from its kind's default fit.
+  setFitMode(mode) { this.fitMode = mode === 'width' ? 'width' : 'page'; this.fitChoice = null; }
   fittedView() {
     if (this.fill) return { zoom: 1, x: 0, y: 0 };
-    const { width, height } = this.area(), i = this.insets();
+    const i = this.insets(), room = this.fitRoom();
     const w = Math.max(1, this.sheet.offsetWidth), h = Math.max(1, this.sheet.offsetHeight);
-    const room = { width: width - i.left - i.right, height: height - i.top - i.bottom };
-    const byWidth = this.fitMode === 'width';
+    const byWidth = this.currentFit() === 'width';
     const zoom = clampZoom(Math.min(READER_FIT_MAX_ZOOM, room.width / w, byWidth ? Infinity : room.height / h));
     // A page taller than the view starts at its top; anything that fits is centered.
     const y = byWidth && h * zoom > room.height ? i.top : Math.round(i.top + (room.height - h * zoom) / 2);
@@ -172,8 +201,10 @@ export class ReaderCanvas {
     this.syncFitSize(); this.view = this.fittedView(); this.apply();
   }
   isFitted() { return sameView(this.view, this.fittedView()); }
-  fit() {
+  // Fit to `mode` ('width' or 'page'), kept while this Tinka stays open; with none, the default.
+  fit(mode = null) {
     this.stopGlide();
+    this.fitChoice = mode === 'width' || mode === 'page' ? mode : null;
     // From Fill, Back returns to the filled page at the zoom it had.
     const filled = this.fill && { fill: true, zoom: this.view.zoom };
     if (this.leaveFill()) { this.backView = filled; this.onBack(true); return true; }

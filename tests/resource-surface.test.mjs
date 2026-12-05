@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {ReaderCanvas, resourceSize, FILL_MIN_ZOOM, FILL_MAX_ZOOM} from '../public/reader-canvas.js';
+import {ReaderCanvas, resourceSize, shapeFit, FILL_MIN_ZOOM, FILL_MAX_ZOOM} from '../public/reader-canvas.js';
 
 test('resource dimensions reject invalid input and bound decoded images without changing aspect', () => {
   for (const pair of [[NaN, 20], [Infinity, 20], [20, 0], [-1, 20], ['400', 200]]) assert.equal(resourceSize(...pair), null);
@@ -66,7 +66,8 @@ test('A magnified window pans only while it overflows the stage that way', () =>
   assert.equal(canvas.canPan(0, -100), false, 'A window smaller than the stage stays centered');
 });
 test('Fit width fills a page to its width from the top; Fit page frames all of it; neither passes 100%', () => {
-  const fitted = (fitMode, w, h, area = {width:1440, height:948}) => ReaderCanvas.prototype.fittedView.call({fill:false, fitMode, area:() => area, insets:() => ({top:0,right:0,bottom:0,left:0}), sheet:{offsetWidth:w, offsetHeight:h}});
+  // `fitChoice` is the fit in use (as chosen from the % menu), whatever the default.
+  const fitted = (fitChoice, w, h, area = {width:1440, height:948}) => Object.assign(Object.create(ReaderCanvas.prototype), {fill:false, fitMode:'page', fitChoice, area:() => area, sheet:{offsetWidth:w, offsetHeight:h}}).fittedView();
   // A tall page saved at 1440 × 6000 reads at 100% from its top, instead of 15.8% whole.
   assert.deepEqual(fitted('width', 1440, 6000), {zoom:1, x:0, y:0});
   assert.ok(Math.abs(fitted('page', 1440, 6000).zoom - 948/6000) < 1e-9);
@@ -82,4 +83,44 @@ test('Fit width fills a page to its width from the top; Fit page frames all of i
   assert.deepEqual(fitted('width', 3000, 600), fitted('page', 3000, 600));
   const phone = fitted('width', 2360, 1822, {width:390, height:700});
   assert.ok(Math.abs(phone.zoom - 390/2360) < 1e-9 && phone.y === Math.round((700 - 1822 * 390/2360) / 2));
+});
+test('The default fit follows the kind, and for media a page-like tall shape; a choice overrides it', () => {
+  const room = {width:1440, height:948};
+  const canvas = (fitMode, w, h, area = room) => Object.assign(Object.create(ReaderCanvas.prototype), {fill:false, fitMode, fitChoice:null, area:() => area, sheet:{offsetWidth:w, offsetHeight:h}});
+  // A document saved as one tall image (2344 × 6441) fits its width at 61% from the top, not 15% whole.
+  const tall = canvas('page', 2344, 6441);
+  assert.equal(tall.defaultFit(), 'width');
+  const view = tall.fittedView();
+  assert.ok(Math.abs(view.zoom - 1440/2344) < 1e-9 && view.y === 0, `tall page-like image: ${view.zoom}`);
+  // Photos, landscape images, slides and phone screenshots stay whole.
+  for (const [w, h] of [[1600, 1260], [4032, 3024], [3024, 4032], [1920, 1080], [1179, 2556], [1080, 2400]]) assert.equal(shapeFit(room, w, h), 'page', `${w} × ${h} stays Fit page`);
+  // A small tall image that nearly fits shows whole; one that does not reads from its top at 100%.
+  assert.equal(shapeFit(room, 300, 900), 'page');
+  assert.equal(shapeFit(room, 600, 2400), 'width');
+  // On a phone the same long page is not much taller than the stage in proportion: whole.
+  assert.equal(shapeFit({width:390, height:700}, 2344, 6441), 'page');
+  // Documents always fit their width; a PDF or video fills the stage, so it fits whole.
+  assert.equal(canvas('width', 1000, 720).defaultFit(), 'width');
+  assert.equal(canvas('page', 1440, 948).defaultFit(), 'page');
+  // Invalid sizes fall back to Fit page.
+  for (const bad of [[0, 10], [NaN, 10], [10, Infinity]]) assert.equal(shapeFit(room, ...bad), 'page');
+  // A choice overrides the default until the next Tinka or version.
+  tall.fitChoice = 'page';
+  assert.equal(tall.currentFit(), 'page');
+  assert.ok(Math.abs(tall.fittedView().zoom - 948/6441) < 1e-9);
+  tall.setFitMode('page');
+  assert.deepEqual([tall.fitChoice, tall.currentFit()], [null, 'width']);
+});
+test('Fit with a mode keeps that choice; plain Fit returns to the default', () => {
+  const backs = [];
+  const tall = Object.assign(Object.create(ReaderCanvas.prototype), {fill:false, fitMode:'page', fitChoice:null, fitted:true, view:{zoom:.5,x:0,y:0}, glide:0, backView:null,
+    area:() => ({width:1440, height:948}), sheet:{offsetWidth:2344, offsetHeight:6441}, stage:{style:{setProperty(){}}, dataset:{}}, plane:{style:{}},
+    onChange(){}, onBack:shown => backs.push(shown), stopGlide(){}, fitSize:() => ({width:2344, height:6441})});
+  assert.equal(tall.fit('page'), true);
+  assert.deepEqual([tall.fitChoice, tall.currentFit()], ['page', 'page']);
+  assert.ok(Math.abs(tall.view.zoom - 948/6441) < 1e-9);
+  assert.equal(tall.fit(), true);
+  assert.deepEqual([tall.fitChoice, tall.currentFit(), tall.view.y], [null, 'width', 0]);
+  assert.ok(Math.abs(tall.view.zoom - 1440/2344) < 1e-9);
+  assert.deepEqual(backs, [true, true]);
 });

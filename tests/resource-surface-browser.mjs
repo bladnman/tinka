@@ -1,6 +1,7 @@
 // Approved resource reader surface: real native chrome, HTML filling the window by
 // default, the saved visual viewport one Fit away (Fit width for HTML, Fit page for
-// images), image dimensions, version refit, interactive/window HTML and stale load cleanup.
+// images, Fit width for a page-like tall image), both fits in the % menu and on F / ⇧2,
+// image dimensions, version refit, interactive/window HTML and stale load cleanup.
 // All resources, metadata and screenshots remain in external disposable fixtures.
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
@@ -37,6 +38,8 @@ try{
  await writeFile(path.join(assets,'chart-v02.html'),html('Current chart'));
  await writeFile(path.join(assets,'single.html'),'<meta charset="utf-8"><style>body{margin:0}main{width:100%;background:#dce8d4}</style><main><input aria-label="Responsive note" value="Draft"></main><div class="image-stage"><img src="sheet.png" width="10" height="10"></div>');
  await writeFile(path.join(assets,'sheet.png'),png(1600,1260));
+ // A one-page document rendered to a tall image, at the shape that opened at 13% in 1.15.
+ await writeFile(path.join(assets,'tall-page.png'),png(2344,6441));
  await writeFile(path.join(assets,'tall.html'),'<!doctype html><meta charset="utf-8"><style>html,body{margin:0}main{box-sizing:border-box;height:6000px;padding:32px;background:linear-gradient(#dce8d4,#faf7ee)}</style><main><h1>Tall page</h1></main>');
  await op('updateWorkspace',{patch:{resourceRoots:{assets:{path:'../assets'}}}});
  await op('createBoard',{id:'surfaces',title:'Resource surfaces'});
@@ -45,6 +48,7 @@ try{
  const image=await op('createItem',{boardId:'surfaces',item:{title:'Image',content:content('image','sheet.png')},placement:{x:2500,y:0}});
  const single=await op('createItem',{boardId:'surfaces',item:{title:'Responsive',content:content('html','single.html')},placement:{x:3500,y:0}});
  const tall=await op('createItem',{boardId:'surfaces',item:{title:'Tall page',content:content('html','tall.html')},placement:{x:4500,y:0,width:388,height:1700,presentation:{mode:'panel',viewport:{width:1440,height:6000}}}});
+ const tallImage=await op('createItem',{boardId:'surfaces',item:{title:'Tall page image',content:content('image','tall-page.png')},placement:{x:6000,y:0,width:1200,height:3274,presentation:{mode:'panel',viewport:{width:2344,height:6441}}}});
  const before=await getBoardSnapshot(config,'surfaces');
  server=await listen(config,{port:0});const base=`http://127.0.0.1:${server.address().port}`;
  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_EXECUTABLE?{executablePath:process.env.CHROMIUM_EXECUTABLE}:{})});
@@ -53,6 +57,9 @@ try{
  const size=()=>page.locator('#reader-window').evaluate(e=>[e.offsetWidth,e.offsetHeight]);
  const inner=()=>page.frameLocator('#active-reader').frameLocator('iframe');
  const fitLabel=()=>page.locator('#reader-fit .fit-label').textContent();
+ // The % menu's two fits: [label with its key, pressed] for Fit width, then Fit page.
+ const fitMenu=async()=>{await page.locator('#reader-zoom-toggle').click();const items=await page.locator('#reader-zoom-menu [data-reader-fit]').evaluateAll(els=>els.map(e=>[e.textContent,e.getAttribute('aria-pressed')]));await page.keyboard.press('Escape');return items;};
+ const chooseFit=async mode=>{await page.locator('#reader-zoom-toggle').click();await page.locator(`#reader-zoom-menu [data-reader-fit=${mode}]`).click();await page.waitForTimeout(40);};
  const stageSize=async()=>{const b=await page.locator('#reader-stage').boundingBox();return [Math.round(b.width),Math.round(b.height)];};
  const open=async p=>{await page.goto(`${base}/boards/surfaces/#items/${p}`,{waitUntil:'load'});await page.locator('#reader-dialog[open]').waitFor();};
  await open(chart.placementIds[0]);await inner().locator('h1').filter({hasText:'Current chart'}).waitFor();
@@ -102,14 +109,38 @@ try{
  ok(Math.abs(imageFit.zoom-Math.min(1,imageStage.width/1600,imageStage.height/1260))<.001,`Fit page shows the whole image: ${imageFit.zoom}`);
  eq(await inner().locator('.image-stage').evaluate(e=>getComputedStyle(e).padding),'0px','Only own media image wrapper loses its padding');
  await page.screenshot({path:path.join(evidence,'resource-image-1440.png')});
+ // Both fits are offered for every kind: the landscape image's default is Fit page (F), Fit width is ⇧2.
+ eq(await fitMenu(),[['Fit width⇧2','false'],['Fit pageF','true']],'An image\'s menu offers both fits, Fit page marked');
+ await chooseFit('width');const imageWidth=await plane();ok(Math.abs(imageWidth.zoom-Math.min(1,imageStage.width/1600))<.001,`Fit width from the menu fits the image's width: ${imageWidth.zoom}`);
+ eq([await fitLabel(),await page.locator('#reader-fit').getAttribute('aria-label')],['Fit page','Fit page'],'The pill keeps naming the default');
+ eq((await fitMenu()).map(([,p])=>p),['true','false'],'The menu marks the chosen fit');
+ await page.keyboard.press('f');await page.waitForTimeout(40);eq(await plane(),imageFit,'F returns to the default fit');
+ await page.keyboard.press('Shift+Digit2');await page.waitForTimeout(40);eq(await plane(),imageWidth,'⇧2 gives the other fit');
+ await page.keyboard.press('Shift+Digit1');await page.waitForTimeout(40);eq(await plane(),imageFit,'⇧1 returns to the default fit');
+ // A page-like tall image (a rendered document) opens at its width from the top, not whole.
+ await open(tallImage.placementIds[0]);await page.waitForFunction(()=>document.querySelector('#reader-window').offsetHeight===6441);await inner().locator('.image-stage img').evaluate(img=>img.decode());
+ const tallImageStage=await page.locator('#reader-stage').boundingBox(),tallImageFit=await plane();
+ eq([await fitLabel(),await page.locator('#reader-fit').getAttribute('aria-label')],['Fit width','Fit width'],'A tall page-like image offers Fit width');
+ ok(Math.abs(tallImageFit.zoom-Math.min(1,tallImageStage.width/2344))<.001&&tallImageFit.y===0,`It opens at its width from the top: ${JSON.stringify(tallImageFit)}`);
+ await page.screenshot({path:path.join(evidence,'resource-tall-image-fit-width-1440.png')});
+ eq(await fitMenu(),[['Fit widthF','true'],['Fit page⇧2','false']],'Its menu offers Fit page on ⇧2');
+ await chooseFit('page');const tallImagePage=await plane();
+ ok(Math.abs(tallImagePage.zoom-Math.min(1,tallImageStage.width/2344,tallImageStage.height/6441))<.001,`Fit page still shows all of it: ${tallImagePage.zoom}`);
+ eq(await fitLabel(),'Fit width','The pill still names its default');
+ await page.screenshot({path:path.join(evidence,'resource-tall-image-fit-page-1440.png')});
+ await page.locator('#reader-fit').click();await page.waitForTimeout(40);eq(await plane(),tallImageFit,'The pill returns to Fit width');
  await open(single.placementIds[0]);await inner().locator('main').waitFor();ok(await page.locator('#reader-file-versions').isHidden(),'Unversioned resource has no version row');
  eq(await inner().locator('main').evaluate(e=>e.clientWidth),filled[0],'Responsive HTML lays out at the filled width');
  eq(await inner().locator('.image-stage img').evaluate(e=>getComputedStyle(e).width),'10px','Authored HTML resembling media markup is untouched');
  await page.locator('#reader-zoom-toggle').click();await page.locator('#size-menu [data-size=compact]').click();eq(await size(),[440,620],'Native Window mode still reflows HTML');
  eq(await inner().locator('main').evaluate(e=>e.clientWidth),440,'HTML sees selected viewport width');await page.keyboard.press('Escape');
  await inner().getByRole('textbox',{name:'Responsive note'}).click();await inner().getByRole('textbox',{name:'Responsive note'}).fill('Keep this draft');eq(await inner().getByRole('textbox',{name:'Responsive note'}).inputValue(),'Keep this draft','Real input retains typing before fit');await page.locator('#reader-fit').click();eq(await inner().getByRole('textbox',{name:'Responsive note'}).inputValue(),'Keep this draft','Window Fit does not reload content');
- await page.locator('#reader-zoom-toggle').click();eq(await page.locator('#size-menu [data-size=fit]').textContent(),'Saved size','The Window choice is named Saved size');eq(await page.locator('#reader-zoom-menu [data-reader-zoom=fit]').textContent(),'Fit widthF','The % menu names Fit width too');await page.locator('#size-menu [data-size=fit]').click();await page.keyboard.press('Escape');eq(await size(),[1000,720],'Window Saved size is the saved viewport (1000 × 720 unspecified)');
- await page.locator('#reader-fill').click();eq(await size(),await stageSize(),'Fill returns in one click');eq(await inner().getByRole('textbox',{name:'Responsive note'}).inputValue(),'Keep this draft','Fill does not reload content');
+ await page.locator('#reader-zoom-toggle').click();eq(await page.locator('#size-menu [data-size=fit]').textContent(),'Saved size','The Window choice is named Saved size');eq(await page.locator('#reader-zoom-menu [data-reader-fit=width]').textContent(),'Fit widthF','The % menu names Fit width too');await page.locator('#size-menu [data-size=fit]').click();await page.keyboard.press('Escape');eq(await size(),[1000,720],'Window Saved size is the saved viewport (1000 × 720 unspecified)');
+ await page.locator('#reader-fill').click();eq(await size(),await stageSize(),'Fill returns in one click');
+ eq((await fitMenu()).map(([,p])=>p),['false','false'],'In Fill neither fit is marked');
+ await chooseFit('page');eq([await page.locator('#reader-window').getAttribute('data-size'),await size()],['fit',[1000,720]],'Fit page from the menu leaves Fill for the saved size');
+ eq((await fitMenu()).map(([,p])=>p),['false','true'],'and is marked');eq(await fitLabel(),'Fit width','HTML\'s pill still names Fit width');
+ await page.locator('#reader-view-back').click();await page.waitForTimeout(40);eq([await size(),await page.locator('#reader-fill').getAttribute('aria-pressed')],[await stageSize(),'true'],'Back returns to Fill');eq(await inner().getByRole('textbox',{name:'Responsive note'}).inputValue(),'Keep this draft','Fill does not reload content');
  // A delayed obsolete image cannot resize the current chart after navigating.
  let release;const held=new Promise(r=>release=r);let requested;const request=new Promise(r=>requested=r);
  await page.route('**/resources/assets/sheet.png',async route=>{requested();await held;await route.continue().catch(()=>{});});
@@ -136,5 +167,5 @@ try{
  await page.locator('#reader-fit').click();await page.screenshot({path:path.join(evidence,'resource-chart-390.png')});const small=await plane();ok(small.zoom<.2&&Math.abs(small.zoom-smallStage.width/2360)<.001,'Narrow Fit width shows the authored chart\'s full width');
  ok(await page.locator('.reader-footer').evaluate(el=>el.scrollWidth<=el.clientWidth),'.reader-footer fits at 390 with Fit width');
  eq(await getBoardSnapshot(config,'surfaces'),before,'View changes never write board/item metadata');eq(errors,[],'No page errors');
- await writeFile(path.join(evidence,'resource-surface.json'),JSON.stringify({checks,fit,tallFit,small,evidence},null,2));console.log(`Resource surface browser checks passed: ${checks}; evidence ${evidence}`);
+ await writeFile(path.join(evidence,'resource-surface.json'),JSON.stringify({checks,fit,tallFit,small,image:{fitPage:imageFit,fitWidth:imageWidth},tallImage:{stage:tallImageStage,defaultFitWidth:tallImageFit,fitPage:tallImagePage},evidence},null,2));console.log(`Resource surface browser checks passed: ${checks}; evidence ${evidence}`);
 }finally{await browser?.close();if(server)await closeAppServer(server);await rm(root,{recursive:true,force:true});}

@@ -520,12 +520,18 @@ browser view only: nothing is stored and no metadata changes.
 On the saved-size surface HTML uses the placement's authored `presentation.viewport`
 (1000×720 when omitted). An image uses its decoded natural dimensions, bounded to
 16384 per side while keeping its aspect ratio; images, PDFs, documents and other
-kinds have no Fill. Fit never magnifies past 100% and follows the kind. HTML, Markdown,
-notes, text and links use **Fit width**: the surface's width fills the stage, and a
-surface taller than the stage starts at its top, with the rest a pan or native scroll
-away. Images, PDFs, video and other media use **Fit page**, framing the whole surface.
-The pill's Fit button and the % menu name the one that applies. No item field selects
-it; an HTML chart fits its width like any page, and zooming out (−) shows all of it. Pan
+kinds have no Fill. Fit never magnifies past 100% and follows the kind and shape. HTML,
+Markdown, notes, text and links use **Fit width**: the surface's width fills the stage,
+and a surface taller than the stage starts at its top, with the rest a pan or native
+scroll away. Images, PDFs, video and other media use **Fit page**, framing the whole
+surface, unless the surface is page-like and tall: at least 2.5 times as tall as it is
+wide (taller than any phone screen) and Fit page would show it at under half the scale
+Fit width would. Those, such as a document rendered to one long image, default to Fit
+width. The pill's Fit button names the default (F or ⇧1). The % menu offers both Fit
+width and Fit page for every kind, marking the one the fitted view uses; ⇧2 gives the
+one that is not the default. A chosen fit lasts until the next Tinka or version, or F.
+No item field selects it; an HTML chart fits its width like any page, and zooming out
+(−) or Fit page shows all of it. Pan
 clamps to the surface's bounds, with smaller content centered. There is no outer
 card border or padding. The native header, conditional file-version strip,
 Inspector, notes and floating view controls remain available.

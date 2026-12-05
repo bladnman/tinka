@@ -243,9 +243,14 @@ reflows, still filling the window and scrolling itself to every edge; ⇧0 retur
 100%. Fit (F or ⇧1) leaves Fill for the saved preview viewport (1000 × 720 when
 unspecified), and Back returns to the filled zoom; **Fill** beside Fit in the pill, or
 Fill the window in the % menu, returns at 100%. Fit never goes past 100% and fits by
-kind: pages and documents get **Fit width**, their full width in view from the top, with
-the rest a scroll or pan away; images, PDFs and video get **Fit page**, all of it in
-view. The pill names the one that applies, and Back returns to the view before it.
+kind and shape: pages and documents get **Fit width**, their full width in view from the
+top, with the rest a scroll or pan away; images, PDFs and video get **Fit page**, all of
+it in view, unless the image is page-like and tall (at least 2.5 times as tall as wide,
+and Fit page would show it at under half Fit width's scale, as a document saved as one
+long image is): that opens at Fit width too. Photos, phone screenshots, slides and video
+stay whole. The pill names this Tinka's default fit (F or ⇧1); the % menu offers both
+**Fit width** and **Fit page**, marking the one in use, and ⇧2 gives the other one.
+Back returns to the view before a fit.
 Images use their natural dimensions. The resource has no outer card, and pan stops at
 its bounds. Zoom on the saved size or another fixed Window size magnifies; a magnified
 window scrolls its page, then pans the canvas, so its edges stay within reach. Window
