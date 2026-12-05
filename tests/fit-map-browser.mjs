@@ -1,7 +1,9 @@
 // Headless checks for Smart Fit, Back and the board map: Fit follows the selection
 // (selection, then board), F/⌥-click/⇧1/⇧2 (physical keys), keys ignored while typing,
-// the map opening by itself only on a large board, map drag/click/keys, Back to the
-// exact earlier view, and the selection bar staying clear of the zoom controls and map.
+// the map opening by itself on boards with two or more things that need under 75% to
+// fit, resting faint and click-through, solid on approach and 70% while the view moves,
+// Keep solid, map drag/click/keys, Back to the exact earlier view, and the selection
+// bar staying clear of the zoom controls and map.
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,rm} from 'node:fs/promises';
 import os from 'node:os';
@@ -11,7 +13,7 @@ import {main} from '../cli.mjs';
 import {loadConfig} from '../lib/config.mjs';
 import {applyOperation} from '../lib/workspace.mjs';
 import {listen,closeAppServer} from '../server.mjs';
-import {FIT_MAX_ZOOM} from '../public/canvas-zoom.js';
+import {FIT_MAX_ZOOM,MAP_AUTO_ZOOM} from '../public/canvas-zoom.js';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
 const root=await mkdtemp(path.join(os.tmpdir(),'tinka-fit-map-'));
 const evidence=process.env.TINKA_EVIDENCE_DIR||await mkdtemp(path.join(os.tmpdir(),'tinka-fit-map-evidence-'));await mkdir(evidence,{recursive:true});
@@ -27,6 +29,12 @@ try{
  for(let row=0;row<5;row++)for(let col=0;col<6;col++)large.push((await op('createItem',{boardId:'large',item:{title:`Tile ${row}-${col}`,content:{kind:'note',text:'A note.'}},placement:{x:col*780,y:row*620,width:720,height:560}})).placementIds[0]);
  for(let i=0;i<3;i++)large.push((await op('createItem',{boardId:'large',item:{title:`Parked ${i}`,content:{kind:'note',text:'Far away.'}},placement:{x:9000+i*380,y:200,width:320,height:260}})).placementIds[0]);
  await op('createDecoration',{boardId:'large',decoration:{type:'region',x:-40,y:-40,width:2400,height:1900,color:'#8b6fb0',text:'Research'}});
+ // A medium board: four tiles in a row need about 45% to fit (the old 40% rule kept its map closed).
+ await op('createBoard',{id:'medium',title:'Medium board'});
+ const medium=[];for(let i=0;i<4;i++)medium.push((await op('createItem',{boardId:'medium',item:{title:`Medium ${i}`,content:{kind:'note',text:'A note.'}},placement:{x:i*780,y:0,width:720,height:560}})).placementIds[0]);
+ // One big thing alone needs no map, however far out it fits.
+ await op('createBoard',{id:'single',title:'Single board'});
+ await op('createItem',{boardId:'single',item:{title:'Huge',content:{kind:'note',text:'Alone.'}},placement:{x:0,y:0,width:4000,height:3000}});
  await op('createBoard',{id:'small',title:'Small board'});
  const small=[];for(let i=0;i<3;i++)small.push((await op('createItem',{boardId:'small',item:{title:`Small ${i}`},placement:{x:i*300,y:0,width:240,height:120}})).placementIds[0]);
  server=await listen(config,{port:0});const base=`http://127.0.0.1:${server.address().port}`;
@@ -41,6 +49,11 @@ try{
  const label=()=>fit.locator('.fit-label').textContent();
  const card=id=>page.locator(`.workspace-card[data-placement="${id}"]`);
  const boxesOverlap=(a,b)=>a&&b&&a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y;
+ const mapState=()=>mapEl.getAttribute('data-state');
+ const settle=()=>page.waitForFunction(()=>document.getElementById('board-map').dataset.state==='rest',null,{timeout:3000});
+ // Bring the pointer onto the map and wait for it to turn solid (it takes no pointer events while faint).
+ const reveal=async(point)=>{const b=await mapEl.boundingBox();const p=point||{x:b.x+b.width/2,y:b.y+b.height-20};await page.mouse.move(p.x-4,p.y);await page.mouse.move(p.x,p.y);await page.waitForFunction(()=>document.getElementById('board-map').dataset.state==='open',null,{timeout:2000});};
+ const awayFromMap=()=>page.mouse.move(300,300);
 
  // (1) The small board: the map stays closed, its toggle is available, and Fit reads "Fit".
  await open('small');
@@ -49,6 +62,38 @@ try{
  assert.equal(await label(),'Fit');assert.equal(await fit.getAttribute('aria-label'),'Fit board');checks+=2;
  // The zoom menu hides Fit selection while nothing is selected.
  await page.locator('#zoom-menu-toggle').click();ok(await page.locator('[data-zoom-to="selection"]').isHidden(),'Zoom menu hides Fit selection with nothing selected');await page.keyboard.press('Escape');
+
+ // (1b) One thing alone keeps the map closed; four tiles that need about 45% open it.
+ await open('single');
+ ok(await mapEl.isHidden(),'One big thing alone keeps the map closed');
+ await open('medium');
+ ok(await mapEl.isVisible(),`The map opens by itself on a board of four tiles that needs under ${MAP_AUTO_ZOOM*100}% to fit`);
+ // At rest it is faint and click-through: a click on a card under it reaches the card.
+ await awayFromMap();await settle();
+ ok(await mapEl.evaluate(el=>getComputedStyle(el).opacity)==='0.22','A resting map is 22% opaque');
+ const under=await mapEl.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !el.contains(hit);});
+ ok(under,'A resting map lets the pointer through to the board');
+ await page.screenshot({path:path.join(evidence,'map-rest-1440.png')});
+ // Approaching it makes it solid with its header; leaving lets it fade back.
+ await reveal();
+ ok(await mapEl.evaluate(el=>getComputedStyle(el).opacity)==='1'&&await page.locator('[data-map-fit="board"]').isVisible(),'The pointer near the map makes it solid');
+ await page.screenshot({path:path.join(evidence,'map-hover-1440.png')});
+ await awayFromMap();await settle();ok(true,'Leaving the map lets it fade back');
+ // Panning the board shows it at 70% until the view settles.
+ await page.mouse.move(500,300);await page.mouse.wheel(0,120);
+ await page.waitForFunction(()=>document.getElementById('board-map').dataset.state==='moving',null,{timeout:1000});
+ ok(await mapEl.evaluate(el=>getComputedStyle(el).opacity)==='0.7','The map shows at 70% while the view moves');
+ await page.screenshot({path:path.join(evidence,'map-moving-1440.png')});
+ await settle();
+ // A pressed button (dragging, drawing a selection box) never reveals it.
+ const mb=await mapEl.boundingBox();await page.mouse.move(mb.x-200,mb.y+40);await page.mouse.down();await page.mouse.move(mb.x+40,mb.y+40,{steps:5});await page.waitForTimeout(200);
+ ok(await mapState()!=='open','A drag that passes over the map does not reveal it');
+ await page.mouse.up();await page.keyboard.press('Escape');await awayFromMap();await settle();
+ // Keep solid holds it opaque, and is remembered.
+ await reveal();await page.locator('[data-map-pin]').click();await awayFromMap();await page.waitForTimeout(700);
+ ok(await mapState()==='open'&&await page.locator('[data-map-pin]').getAttribute('aria-pressed')==='true','Keep solid keeps the map opaque away from the pointer');
+ await open('medium');ok(await mapState()==='open','Keep solid is remembered');
+ await reveal();await page.locator('[data-map-pin]').click();await awayFromMap();await settle();
 
  // (2) The large board: the map opens by itself, and fits leave room for it.
  await open('large');
@@ -66,6 +111,7 @@ try{
  assert.equal(await fit.locator('.fit-count').textContent(),'2');assert.equal(await fit.getAttribute('aria-label'),'Fit 2 selected');checks+=2;
  await page.locator('#zoom-menu-toggle').click();ok(await page.locator('[data-zoom-to="selection"]').isVisible(),'Zoom menu shows Fit selection with a selection');await page.keyboard.press('Escape');
  const header=page.locator('[data-map-fit="selection"]');
+ await reveal();
  ok(await header.isVisible()&&await header.textContent()==='Fit 2 selected','Map header offers Fit 2 selected');
  const beforeFit=await view();
  await fit.click();
@@ -123,7 +169,7 @@ try{
  ok(await page.locator('.workspace-card.selected').count()===2,'Two tiles selected again');
  const stage=page.locator('.board-map-stage');const frame=page.locator('.board-map-frame');
  const z0=await view();const fb=await frame.boundingBox();
- await page.mouse.move(fb.x+fb.width/2,fb.y+fb.height/2);await page.mouse.down();await page.mouse.move(fb.x+fb.width/2-30,fb.y+fb.height/2-10,{steps:4});await page.mouse.up();
+ await reveal({x:fb.x+fb.width/2,y:fb.y+fb.height/2});await page.mouse.down();await page.mouse.move(fb.x+fb.width/2-30,fb.y+fb.height/2-10,{steps:4});await page.mouse.up();
  const dragged=await view();
  ok(Math.abs(dragged.zoom-z0.zoom)<1e-9,'Dragging the map frame keeps the zoom');
  ok(dragged.x>z0.x+20,`Dragging the frame left pans the board: ${z0.x} → ${dragged.x}`);
@@ -132,7 +178,7 @@ try{
  await page.locator('#viewport').focus();for(let i=0;i<6;i++)await page.keyboard.press('+');
  const z1=await view();const sb=await stage.boundingBox();
  const target={x:sb.x+sb.width-12,y:sb.y+sb.height/2};
- await page.mouse.click(target.x,target.y);await page.waitForTimeout(60);
+ await reveal(target);await page.mouse.click(target.x,target.y);await page.waitForTimeout(60);
  const jumped=await view();
  ok(Math.abs(jumped.zoom-z1.zoom)<1e-9,'A map click keeps the zoom');
  const fj=await frame.boundingBox();
@@ -149,7 +195,7 @@ try{
  ok(await page.locator('.workspace-card.selected').count()===selectedCount,'Escape on the map keeps the selection');
  await toggle.click();
  // A wheel over the map zooms the board there, and never also pans the board.
- const w0=await view();const sb2=await stage.boundingBox();await page.mouse.move(sb2.x+sb2.width/2,sb2.y+sb2.height/2);await page.mouse.wheel(0,-100);
+ const w0=await view();const sb2=await stage.boundingBox();await reveal({x:sb2.x+sb2.width/2,y:sb2.y+sb2.height/2});await page.mouse.wheel(0,-100);
  const w1=await view();ok(w1.zoom>w0.zoom,'Wheel over the map zooms the board');
 
  // (6) Layout at 1440: the selection bar and the (wider) zoom controls do not collide.
@@ -174,6 +220,7 @@ try{
  const pixels=await stage.evaluate(el=>{const c=el.querySelector('canvas'),ctx=c.getContext('2d'),d=ctx.getImageData(0,0,c.width,c.height).data;let painted=0;for(let i=3;i<d.length;i+=4)if(d[i]>0)painted++;return painted/(c.width*c.height);});
  ok(pixels>.05,`The dark map draws its silhouettes: ${pixels}`);
  await page.screenshot({path:path.join(evidence,'fit-map-1440-dark.png')});
+ await awayFromMap();await settle();await page.screenshot({path:path.join(evidence,'map-rest-1440-dark.png')});
  await mapEl.screenshot({path:path.join(evidence,'fit-map-map-dark.png')});
 
  // (7) A phone: the map starts closed even on a large board; opened, the selection bar never covers it.
@@ -184,6 +231,7 @@ try{
  await card(large[0]).click({modifiers:['Shift']}).catch(async()=>{await page.evaluate(id=>document.querySelector(`.workspace-card[data-placement="${id}"] [data-placement-select]`)?.click(),large[0]);});
  await toggle.click();await page.waitForTimeout(150);
  ok(await mapEl.isVisible()&&await bar.isVisible(),'Phone: map and selection bar showing');
+ ok(await mapState()==='open','Phone: an opened map stays solid');
  ok(!boxesOverlap(await bar.boundingBox(),await mapEl.boundingBox()),'Phone: the selection bar does not cover the map');
  ok(!boxesOverlap(await bar.boundingBox(),await pill.boundingBox()),'Phone: the selection bar clears the zoom controls');
  ok(!boxesOverlap(await mapEl.boundingBox(),await pill.boundingBox()),'Phone: the map sits above the zoom controls');

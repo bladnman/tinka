@@ -9,7 +9,7 @@ import { WorkspaceBoard } from './workspace-board.js';
 import { contentURL, enableOrganization, makeDialog } from './workspace.js';
 import { validTextAnchor } from './markdown-document.js';
 import {bindCommitShortcut,commitShortcutLabel} from './interaction.js';
-import {clampZoom, FIT_MAX_ZOOM, LARGE_BOARD_ZOOM, sameView, sliderFromZoom, zoomFromSlider, stepSliderZoom, wheelZoomFactor} from './canvas-zoom.js';
+import {clampZoom, FIT_MAX_ZOOM, mapWantedByBoard, sameView, sliderFromZoom, zoomFromSlider, stepSliderZoom, wheelZoomFactor} from './canvas-zoom.js';
 import {BoardMap} from './board-map.js';
 import {decorationBounds} from './whiteboard-geometry.js';
 import {ReaderCanvas, contentScrolls} from './reader-canvas.js';
@@ -359,7 +359,9 @@ function revealPlacements(placements) {
   if (Math.abs(dx)>.5 || Math.abs(dy)>.5) moveView(view.x+dx,view.y+dy);
 }
 
-// Fits use the canvas left of an open board map on desktop widths.
+// Fits use the canvas left of an open board map on desktop widths. A resting map is
+// faint and click-through, but it turns solid as the pointer approaches, so fitted
+// work kept clear of it never has the map rise over it when you reach for it.
 function fitArea() {
   const right = boardMap?.visible && innerWidth > 720 ? boardMap.el.offsetWidth + 24 : 0;
   return { width: Math.max(160, viewport.clientWidth - right), height: viewport.clientHeight };
@@ -1880,11 +1882,13 @@ document.addEventListener('click', event => {
   const pattern = event.target.closest('[data-canvas-pattern]');
   if (pattern) setCanvasPattern(pattern.dataset.canvasPattern);
 });
-// ---- Board map: a toggle in the zoom controls (M). It opens by itself on large
-// boards at desktop widths, and remembers this browser's open/closed choice per board.
-let boardMap = null, mapDecided = false, mapWanted = false;
+// ---- Board map: a toggle in the zoom controls (M). It opens by itself at desktop
+// widths on boards with two or more things that need under 75% to fit, and remembers
+// this browser's open/closed choice per board. Open, it rests faint (board-map.js).
+let boardMap = null, mapDecided = false, mapWanted = false, mapChosen = false;
 const boardMapElement = () => $('board-map');
 const mapKey = () => workspaceId && boardId ? `tinka/${workspaceId}/${boardId}/board-map` : null;
+const mapSolidKey = () => workspaceId ? `tinka/${workspaceId}/board-map-solid` : null;
 function mapAvailable() { return !!graph && graph.mode === 'canvas' && !overview; }
 // Every rendered item and decoration, in world units, for the map's silhouettes.
 function mapShapes() {
@@ -1999,6 +2003,8 @@ function ensureBoardMap() {
     zoomAt: (factor, wx, wy) => { if (graph) graph.revealedPlacement = null; changeZoom(zoom * factor, view.x + wx * zoom, view.y + wy * zoom); },
     zoomBy: factor => { if (graph) graph.revealedPlacement = null; changeZoom(zoom * factor); },
     close: () => setMapOpen(false, { remember: true, focus: true }),
+    loadSolid: () => { try { return mapSolidKey() && localStorage.getItem(mapSolidKey()) === 'on'; } catch { return false; } },
+    saveSolid: on => { try { if (mapSolidKey()) { if (on) localStorage.setItem(mapSolidKey(), 'on'); else localStorage.removeItem(mapSolidKey()); } } catch {} },
   });
   const el = boardMapElement();
   el.querySelector('[data-map-fit="selection"]').onclick = () => runFit('selection');
@@ -2013,6 +2019,7 @@ function setMapOpen(open, { remember = false, focus = false } = {}) {
   const map = ensureBoardMap();
   if (!map) return;
   mapWanted = !!open;
+  if (remember) mapChosen = true;
   open = open && mapAvailable();
   const hadFocus = boardMapElement().contains(document.activeElement);
   map.show(open);
@@ -2021,10 +2028,15 @@ function setMapOpen(open, { remember = false, focus = false } = {}) {
   if (!open && (focus || hadFocus)) $('board-map-toggle').focus({ preventScroll: true });
   placeSelectionBar();
 }
-// Large means fitting the whole board would need less than 40% zoom.
-function boardIsLarge() {
+// Things are cards and drawings; arrows and stickers do not count.
+function mapThingCount() {
+  if (!graph?.snapshot) return 0;
+  return graph.renderedPlacements().length + (graph.snapshot.decorations || []).filter(d => d.type !== 'line' && !d.sticker).length;
+}
+// Measured on the whole viewport, so opening the map never changes the answer.
+function boardWantsMap() {
   const fit = fitBoardView({ width: viewport.clientWidth, height: viewport.clientHeight }, Infinity);
-  return !!fit && fit.zoom < LARGE_BOARD_ZOOM;
+  return !!fit && mapWantedByBoard(mapThingCount(), fit.zoom);
 }
 function syncMapAvailability() {
   const toggle = $('board-map-toggle');
@@ -2035,14 +2047,21 @@ function syncMapAvailability() {
   if (!mapDecided) {
     mapDecided = true;
     const saved = innerWidth > 720 ? savedMapChoice() : false;
-    setMapOpen(saved ?? (innerWidth > 720 && boardIsLarge()));
+    if (saved !== null) mapChosen = true;
+    setMapOpen(saved ?? (innerWidth > 720 && boardWantsMap()));
   } else if (mapWanted && !boardMap?.visible) setMapOpen(true);
 }
 // The board's content or selection changed: redraw the map once and recount.
+// Until a choice is made, the automatic rule is checked again when content changes
+// (never while panning or zooming).
 function contentChanged() {
   readSelection();
   syncFitControls();
   boardMap?.invalidate();
+  if (mapDecided && !mapChosen && innerWidth > 720 && mapAvailable()) {
+    const want = boardWantsMap();
+    if (want !== !!boardMap?.visible) setMapOpen(want);
+  }
 }
 document.addEventListener('tinka:selection', () => { readSelection(); syncFitControls(); boardMap?.invalidate(); requestAnimationFrame(placeSelectionBar); });
 // Selection actions use the available canvas width above the footer. Wrapping

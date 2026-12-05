@@ -613,6 +613,15 @@ body :is(.canvas-footer, .reader-footer) .zoom-pill .view-back svg, body :is(.ca
 body :is(.canvas-footer, .reader-footer) .zoom-pill .board-map-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .board-map { position: fixed; right: 12px; bottom: 64px; z-index: 29; display: flex; flex-direction: column; padding: 6px; border-radius: var(--r-lg); background: var(--surface-2); color: var(--ink); box-shadow: var(--e3); animation: calm-map-in .14s var(--ease); }
 .board-map[hidden] { display: none; }
+/* At rest an open map is faint and lets the pointer through to the board; it turns
+   solid as the pointer approaches (board-map.js) and shows at 70% while the view moves. */
+.board-map { transition: opacity .18s var(--ease), background-color .18s var(--ease), box-shadow .18s var(--ease); }
+.board-map-head { transition: opacity .18s var(--ease); }
+.board-map[data-state="rest"] { opacity: .22; }
+.board-map[data-state="moving"] { opacity: .7; }
+.board-map:is([data-state="rest"], [data-state="moving"]) { background: transparent; box-shadow: none; pointer-events: none; }
+.board-map:is([data-state="rest"], [data-state="moving"]) .board-map-head { opacity: 0; }
+.board-map-head [data-map-pin][aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 @keyframes calm-map-in { from { opacity: 0; transform: translateY(6px); } }
 .board-map-head { display: flex; align-items: center; gap: 2px; padding: 0 0 6px 6px; }
 .board-map-head .tk-eyebrow { margin-right: auto; }
@@ -635,7 +644,7 @@ body .canvas-footer.status-yields .status-line { visibility: hidden; }
   body :is(.canvas-footer, .reader-footer) .zoom-pill .view-back { width: 44px; padding: 0; justify-content: center; }
   body :is(.canvas-footer, .reader-footer) .zoom-pill .view-back .view-back-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-@media (prefers-reduced-motion: reduce) { .board-map { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .board-map, .board-map-head { animation: none; transition: none; } }
 .tinka-overview .board-map { display: none !important; }
 
 /* Focus rings are for the keyboard: a control focused by a click or tap (pointer-focus.js)

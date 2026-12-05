@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MIN_ZOOM,MAX_ZOOM,FIT_MAX_ZOOM,clampZoom,sliderFromZoom,zoomFromSlider,stepSliderZoom,wheelZoomFactor,SLIDER_STEPS} from '../public/canvas-zoom.js';
+import {MIN_ZOOM,MAX_ZOOM,FIT_MAX_ZOOM,clampZoom,sliderFromZoom,zoomFromSlider,stepSliderZoom,wheelZoomFactor,SLIDER_STEPS,mapWantedByBoard,MAP_AUTO_ZOOM} from '../public/canvas-zoom.js';
 
 test('keyboard zoom skips duplicate logarithmic ticks and stops at the limits',()=>{
   for(const [base,previous,next] of [[1,.99,1.01],[2,1.95,2.05]]){
@@ -30,4 +30,12 @@ test('Control-wheel follows a Chromium trackpad pinch 1:1 and caps a mouse notch
   assert.ok(Math.abs(wheelZoomFactor({deltaMode:0, deltaY:-100}) - Math.exp(.3)) < 1e-9);
   assert.ok(Math.abs(wheelZoomFactor({deltaMode:0, deltaY:120}) - Math.exp(-.3)) < 1e-9);
   assert.ok(Math.abs(wheelZoomFactor({deltaMode:1, deltaY:-3}) - Math.exp(.3)) < 1e-9);
+});
+
+test('the board map opens by itself for two or more things that need under 75% to fit',()=>{
+  assert.equal(MAP_AUTO_ZOOM,.75);
+  assert.equal(mapWantedByBoard(2,.5),true);
+  assert.equal(mapWantedByBoard(1,.1),false,'one thing never needs a map');
+  assert.equal(mapWantedByBoard(11,.75),false,'fits at 75% or more: no map');
+  assert.equal(mapWantedByBoard(4,NaN),false);
 });

@@ -347,9 +347,13 @@ when you pan or zoom yourself. The map button (**M**) shows the whole board as
 outlines with your view as a frame and the selection in green: click or tap to
 move there, drag the frame to pan at the same zoom, scroll over it to zoom, or
 focus it and use the arrow keys and + / −. Its header fits the selection or the
-board. It opens by itself on large boards (when fitting all of it would need less
-than 40%) at desktop widths, and this browser remembers your open/closed choice
-per board; on a phone it starts closed. Fits leave room for an open map. Drag a card’s body to move it;
+board. It opens by itself at desktop widths on boards with two or more things
+(cards and drawings, not arrows or stickers) that need under 75% to fit, and this
+browser remembers your open/closed choice per board; on a phone it starts closed.
+An open map rests faint (22%) and lets clicks through to the board; it turns solid
+as the pointer comes near, shows at 70% while you pan or zoom, and fades back when
+you move away. Its pin (**Keep solid**) keeps it opaque. On touch screens and
+phones an open map stays solid. Fits leave room for an open map. Drag a card’s body to move it;
 a click opens its preview, while notes, links and buttons keep their normal
 behavior. Drag onto the interior of a board card to move the item inside it;
 the destination outline and “Move into…” hint confirm the target. Its automatic
@@ -426,7 +430,7 @@ Linux) select the previous or next Tinka in the same order an opened Tinka steps
 and bring it into view. With nothing selected they continue from the board's current
 Tinka: the one you last opened or stepped to inside it, stepped to on the board or
 selected on its own (remembered per board in this tab). T, S and D add Text, a Sticky note or a Markdown
-Document at the pointer, N opens Quick jot, A shows or hides the edit tools, E
+Document at the pointer, N opens Quick jot, A keeps the canvas tools open, E
 edits the one selected Markdown document and ⇧⌘C / Ctrl-Shift-C copies the
 board's notes as Markdown.
 ? or Inspector → Keyboard shortcuts shows the
@@ -548,11 +552,14 @@ Text and Sticky blocks show a small, safe Markdown subset: **bold**, *italic*,
 else stays plain text.
 
 The floating **Canvas tools** keep Pointer, Pan, drawing and Comment together.
-**V** selects Pointer and **H** selects Pan. Drag with Pan to move the view,
-including over a card or drawing. Escape returns to Pointer. Press **A** or
-the bottom-bar tools button to show or hide the rail. This browser remembers
-the choice. **Text (T)** and **Sticky (S)** work at the board pointer, including
-when the rail is hidden. Double-click empty Canvas space to start Text there.
+They start tucked behind a small **Tools** handle at the bottom of the board:
+hover or tap it to open the rail. It tucks away again right after you use a
+drawing tool, or a moment after the pointer leaves it. Press **A** or the
+bottom-bar tools button to keep the rail open (and again to let it tuck); this
+browser remembers that. **V** selects Pointer and **H** selects Pan. Drag with
+Pan to move the view, including over a card or drawing. Escape returns to
+Pointer. **Text (T)** and **Sticky (S)** work at the board pointer, including
+when the rail is tucked away. Double-click empty Canvas space to start Text there.
 The header **+ Add** offers other shapes, documents and imports. **D** creates a
 Markdown file in the boards root's `imports/` folder and edits it on its card.
 

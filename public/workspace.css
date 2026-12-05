@@ -1255,11 +1255,21 @@ html[data-theme="night"] .item-representation p {
 .edit-tools .tk-btn { min-width:var(--edit-tool-size); width:var(--edit-tool-size); min-height:38px; height:38px; padding:0; border:0; margin:0; display:grid; place-items:center; }
 .edit-tools .tk-btn[aria-pressed=true] { background:var(--accent-soft); color:var(--accent-text); }
 .edit-tools svg, .edit-tools-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-body.navigator-docked .edit-tools { left:calc((100vw + var(--navigator-dock-width,340px))/2); }
+body.navigator-docked :is(.edit-tools, .edit-tools-handle) { left:calc((100vw + var(--navigator-dock-width,340px))/2); }
+/* Tucked away, the tools are a small handle where the rail sits; hover or tap opens the rail. */
+.edit-tools:not([hidden]):not(.edit-tools-pinned) { animation: edit-tools-rise .16s var(--ease); }
+@keyframes edit-tools-rise { from { opacity:0; transform:translate(-50%,8px); } }
+.edit-tools-handle { position:fixed; left:50%; bottom:60px; transform:translateX(-50%); z-index:36; display:inline-flex; align-items:center; gap:6px; height:30px; padding:0 12px 0 9px; margin:0; border:1px solid var(--line); border-radius:999px; background:var(--surface-2); color:var(--ink-2,var(--ink)); box-shadow:var(--e2,var(--e3)); font:500 12px/1 var(--font-ui); cursor:pointer; opacity:.9; }
+.edit-tools-handle::before { content:""; position:absolute; inset:-7px -4px; }
+.edit-tools-handle:hover, .edit-tools-handle:focus-visible { opacity:1; color:var(--ink); }
+.edit-tools-handle:focus-visible { outline:2px solid var(--accent-ring); outline-offset:2px; }
+.edit-tools-handle svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+.edit-tools-handle[hidden] { display:none; }
+@media (prefers-reduced-motion: reduce) { .edit-tools:not([hidden]) { animation:none; } }
 #viewport.canvas-pan-tool { cursor:grab; }
 #viewport.canvas-pan-tool.panning { cursor:grabbing; }
 #viewport.canvas-pan-tool #world, #viewport.canvas-pan-tool #world * { pointer-events:none !important; }
-.tinka-overview .edit-tools, .tinka-overview .edit-tools-toggle { display: none !important; }
+.tinka-overview .edit-tools, .tinka-overview .edit-tools-toggle, .tinka-overview .edit-tools-handle { display: none !important; }
 @media (max-width: 600px) {
   .edit-tools { padding:3px; --edit-tool-size:clamp(28px,calc((100vw - 40px)/9),38px); }
   .edit-tools svg { width: 16px; height: 16px; }

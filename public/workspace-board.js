@@ -59,6 +59,7 @@ const EDIT_TOOL_ICONS = {
   arrow: '<path d="M4 15c2.2-5 5.5-7.3 11.5-8.8M11.5 4l4.1 2.2-2.3 4.2"/>',
   sticker: '<path d="M16.5 10a6.5 6.5 0 11-6.5-6.5A6.5 6.5 0 0116.5 10zM7.7 11.5a2.7 2.7 0 004.6 0M7.8 8.2h.1m4.2 0h.1"/>',
 };
+const EDIT_TOOLS_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><circle cx="14" cy="6" r="3"/><path d="M6 11.5 9 16.5H3z"/><path d="M14 11.5v5M11.5 14h5"/></svg>';
 const EDIT_TOOL_GROUPS = [
   ["Navigation",[["pointer","Pointer","V"],["pan","Pan","H"]]],
   ["Draw",[["text","Text","T"],["sticky","Sticky note","S"],["container","Container"],["rounded","Rounded shape"],["arrow","Arrow"],["sticker","Sticker"]]],
@@ -949,7 +950,7 @@ export class WorkspaceBoard {
       // M shows or hides the board map.
       else if (!command && !event.shiftKey && key === "m" && this.mode === "canvas")
         action = () => this.hooks.toggleMap?.();
-      // A shows or hides the edit tools palette.
+      // A pins the canvas tools open, or lets them tuck behind their handle again.
       else if (!command && !event.shiftKey && key === "a" && this.mode === "canvas" && $("edit-tools"))
         action = () => this.toggleEditTools();
       else if (!command && !event.shiftKey && ["v","h"].includes(key) && this.mode === "canvas" && $("edit-tools"))
@@ -1000,7 +1001,7 @@ export class WorkspaceBoard {
       <dt>M</dt><dd>Show or hide the board map</dd>
       <dt>V · H</dt><dd>Pointer · Pan</dd>
       <dt>Arrow keys on a tile resize grip</dt><dd>Resize the tile. Hold Shift for ten board units.</dd>
-      <dt>A</dt><dd>Show or hide the edit tools</dd>
+      <dt>A</dt><dd>Keep the canvas tools open, or tuck them behind the Tools handle</dd>
       <dt>T · S · D</dt><dd>Add Text · a Sticky note · a Markdown Document at the pointer</dd>
       <dt>E</dt><dd>Edit the selected Markdown document</dd>
       <dt>C · Shift-C</dt><dd>Comment tool: click the board, a card or a drawn element to comment · Show or hide comments</dd>
@@ -3335,10 +3336,14 @@ export class WorkspaceBoard {
   // point is the same screen (client) point createDecoration takes, or undefined
   // for the viewport centre; this.canvasPoint(point) converts it to board units.
   // The compact toolbar shares the board's creation actions and keyboard shortcuts.
+  // It is tucked behind a small Tools handle: hover or tap opens it, and it tucks away
+  // after a drawing tool is used or soon after the pointer leaves. A (or the zoom-pill
+  // button) pins it open; the saved edit-tools setting "on" means pinned.
   editToolsKey() { return `tinka/${this.config.workspaceId}/edit-tools`; }
   installEditTools() {
     if (this.hooks.viewOnly || $("edit-tools")) return;
-    try { this.editToolsOpen = localStorage.getItem(this.editToolsKey()) !== "off"; } catch { this.editToolsOpen = true; }
+    try { this.editToolsOpen = localStorage.getItem(this.editToolsKey()) === "on"; } catch { this.editToolsOpen = false; }
+    this.editToolsExpanded = false;
     const palette = document.createElement("div");
     palette.id = "edit-tools";
     palette.className = "edit-tools";
@@ -3357,13 +3362,20 @@ export class WorkspaceBoard {
       const tool = button.dataset.editTool;
       if (tool === "pointer" || tool === "pan" || tool === "comment") {
         this.setCanvasTool(tool === "comment" && this.commentPins?.armed ? "pointer" : tool);
+        if (tool === "comment") this.tuckEditTools();
         return;
       }
       this.setCanvasTool("pointer");
+      // The sticker picker is anchored to its button, so the rail waits for it to close.
       if (tool === "sticker") this.openStickerPicker(button);
-      else this.createDecoration(tool);
+      else { this.createDecoration(tool); this.tuckEditTools(); }
     };
     palette.onkeydown = event => {
+      if (event.key === "Escape" && this.editToolsExpanded && !this.editToolsOpen) {
+        event.preventDefault(); event.stopPropagation();
+        this.tuckEditTools({focusHandle:true});
+        return;
+      }
       if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
       const buttons = [...palette.querySelectorAll("button")];
       const current = buttons.indexOf(document.activeElement);
@@ -3373,16 +3385,40 @@ export class WorkspaceBoard {
       event.stopPropagation();
       buttons[next]?.focus();
     };
-    document.body.append(palette);
+    const handle = document.createElement("button");
+    handle.id = "edit-tools-handle";
+    handle.type = "button";
+    handle.className = "edit-tools-handle";
+    handle.setAttribute("aria-controls", "edit-tools");
+    handle.setAttribute("aria-expanded", "false");
+    handle.title = "Canvas tools (A keeps them open)";
+    handle.innerHTML = `${EDIT_TOOLS_ICON}<span>Tools</span>`;
+    // A handle that appears under a resting pointer (the rail just tucked) waits for the pointer to leave it first.
+    handle.addEventListener("pointerenter", event => { if (event.pointerType === "mouse" && !this.editToolsHoverHeld) this.expandEditTools(); });
+    handle.addEventListener("pointerleave", () => { this.editToolsHoverHeld = false; });
+    document.addEventListener("pointermove", event => { this.toolsPointer = { x: event.clientX, y: event.clientY }; }, { passive: true, capture: true });
+    handle.addEventListener("click", event => {
+      this.expandEditTools({ tuckAfter: 2500 });
+      // From the keyboard, carry focus into the rail.
+      if (event.detail === 0) palette.querySelector("button")?.focus();
+    });
+    palette.addEventListener("pointerenter", () => clearTimeout(this.editToolsTuckTimer));
+    palette.addEventListener("pointerleave", () => this.scheduleTuckEditTools());
+    palette.addEventListener("focusout", event => { if (!palette.contains(event.relatedTarget)) this.scheduleTuckEditTools(); });
+    // A press anywhere else tucks an opened (unpinned) rail away.
+    document.addEventListener("pointerdown", event => {
+      if (this.editToolsExpanded && !this.editToolsOpen && !palette.contains(event.target) && !handle.contains(event.target) && !event.target.closest?.("#edit-tools-toggle,.workspace-sticker-picker")) this.tuckEditTools();
+    }, true);
+    document.body.append(palette, handle);
     const toggle = document.createElement("button");
     toggle.id = "edit-tools-toggle";
     toggle.type = "button";
     toggle.className = "tk-btn tk-icon edit-tools-toggle";
     toggle.setAttribute("aria-controls", "edit-tools");
-    toggle.setAttribute("aria-label", "Edit tools");
+    toggle.setAttribute("aria-label", "Keep canvas tools open");
     toggle.setAttribute("aria-keyshortcuts", "A");
-    toggle.title = "Edit tools (A)";
-    toggle.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><circle cx="14" cy="6" r="3"/><path d="M6 11.5 9 16.5H3z"/><path d="M14 11.5v5M11.5 14h5"/></svg>';
+    toggle.title = "Keep canvas tools open (A)";
+    toggle.innerHTML = EDIT_TOOLS_ICON;
     toggle.onclick = () => this.toggleEditTools();
     const map = $("board-map-toggle");
     map?.parentElement?.insertBefore(toggle, map);
@@ -3395,19 +3431,55 @@ export class WorkspaceBoard {
     if (!!this.commentPins?.armed !== comment) this.commentPins?.arm(comment);
     this.syncEditTools();
   }
+  // A pins the rail open or lets it tuck behind the handle again.
   toggleEditTools(open = !this.editToolsOpen) {
     this.editToolsOpen = open;
+    this.editToolsExpanded = false;
+    clearTimeout(this.editToolsTuckTimer);
     try { localStorage.setItem(this.editToolsKey(), open ? "on" : "off"); } catch {}
-    if (!open && this.panTool) this.setCanvasTool("pointer");
-    else this.syncEditTools();
+    this.syncEditTools();
+  }
+  expandEditTools({ tuckAfter = 0 } = {}) {
+    clearTimeout(this.editToolsTuckTimer);
+    if (this.editToolsOpen || this.mode !== "canvas") return;
+    if (!this.editToolsExpanded) { this.editToolsExpanded = true; this.syncEditTools(); }
+    // The timer waits while the pointer is over the rail, so a pointer that never crosses it still lets it tuck.
+    this.scheduleTuckEditTools(tuckAfter || 1200);
+  }
+  tuckEditTools({ focusHandle = false } = {}) {
+    clearTimeout(this.editToolsTuckTimer);
+    if (this.editToolsOpen || !this.editToolsExpanded) return;
+    const palette = $("edit-tools"), hadFocus = palette?.contains(document.activeElement) && !document.activeElement.hasAttribute("data-pointer-focus");
+    this.editToolsExpanded = false;
+    this.syncEditTools();
+    const handle = $("edit-tools-handle"), r = handle?.getBoundingClientRect(), p = this.toolsPointer;
+    this.editToolsHoverHeld = !!(r && p && p.x >= r.left - 8 && p.x <= r.right + 8 && p.y >= r.top - 8 && p.y <= r.bottom + 8);
+    if (focusHandle || hadFocus) handle?.focus({ preventScroll: true });
+  }
+  // Tuck after the pointer has been away a moment; never while it is over the rail or
+  // keyboard focus is inside it.
+  scheduleTuckEditTools(delay = 1200) {
+    clearTimeout(this.editToolsTuckTimer);
+    if (this.editToolsOpen || !this.editToolsExpanded) return;
+    this.editToolsTuckTimer = setTimeout(() => {
+      const palette = $("edit-tools");
+      const focused = palette?.contains(document.activeElement) && !document.activeElement.hasAttribute("data-pointer-focus");
+      const picking = !!this.stickerPicker && palette?.contains(this.stickerPicker.anchor);
+      if (palette?.matches(":hover") || focused || picking) this.scheduleTuckEditTools(delay);
+      else this.tuckEditTools();
+    }, delay);
   }
   positionEditTools() {
-    const palette = $("edit-tools"), selection = $("workspace-selection");
-    if (!palette || palette.hidden) return;
+    const palette = $("edit-tools"), handle = $("edit-tools-handle"), selection = $("workspace-selection");
+    if (!palette || (palette.hidden && (!handle || handle.hidden))) return;
     const selectedTop = selection && !selection.hidden ? selection.getBoundingClientRect().top : innerHeight;
     const footer = document.querySelector('.canvas-footer');
     const footerSpace = innerWidth <= 720 && footer?.querySelector('.update-chip') ? innerHeight-footer.getBoundingClientRect().top+4 : 60;
-    palette.style.bottom = `${Math.max(footerSpace,innerHeight-selectedTop+8)}px`;
+    // On phones an open board map sits above the footer at the right: the tools go above it.
+    const map = innerWidth <= 720 ? $("board-map") : null;
+    const mapTop = map && !map.hidden ? map.getBoundingClientRect().top : innerHeight;
+    palette.style.bottom = `${Math.max(footerSpace,innerHeight-selectedTop+8,innerHeight-mapTop+8)}px`;
+    if (handle) { handle.style.bottom = palette.style.bottom; handle.style.left = palette.style.left; }
   }
   syncEditTools() {
     const palette = $("edit-tools"), toggle = $("edit-tools-toggle");
@@ -3415,7 +3487,12 @@ export class WorkspaceBoard {
     const canvas = this.mode === "canvas";
     if (!canvas) this.panTool = false;
     $("viewport").classList.toggle("canvas-pan-tool",!!this.panTool);
-    palette.hidden = !(canvas && this.editToolsOpen);
+    if (!canvas) this.editToolsExpanded = false;
+    const open = canvas && (this.editToolsOpen || this.editToolsExpanded);
+    palette.hidden = !open;
+    palette.classList.toggle("edit-tools-pinned", !!this.editToolsOpen);
+    const handle = $("edit-tools-handle");
+    if (handle) { handle.hidden = !canvas || open; handle.setAttribute("aria-expanded", String(open)); }
     const current = this.panTool ? "pan" : this.commentPins?.armed ? "comment" : "pointer";
     for (const tool of ["pointer","pan","comment"])
       palette.querySelector(`[data-edit-tool="${tool}"]`)?.setAttribute("aria-pressed",String(tool===current));

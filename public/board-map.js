@@ -3,6 +3,13 @@
 // Outlines redraw only when content, selection or theme change; panning moves only
 // the frame. The map owns its pointer, wheel and key gestures, so nothing it does
 // reaches the board underneath. All coordinates it exchanges are world units.
+//
+// An open map rests faint (data-state="rest", about 22%) and lets the pointer through
+// to the board. It turns solid ("open") when the pointer comes near it, while it has
+// keyboard focus or is being dragged, and when Keep solid is on; it shows at about
+// 70% ("moving") while the view pans or zooms. Without hover (touch) or on phone
+// widths an open map stays solid. A pressed button (a card drag, selection box or
+// pan) never reveals it.
 import {wheelZoomFactor} from './canvas-zoom.js';
 import {canvasBackdrop,readableColor,renderDrawingColor} from './theme-colors.js';
 
@@ -16,6 +23,13 @@ export function mapBox(bounds, { width = 248, maxHeight = 200, minHeight = 96 } 
   return { x: bounds.x - pad - (width - w * s) / 2 / s, y: bounds.y - pad - (H - h * s) / 2 / s, s, W: width, H };
 }
 
+// Pointer within this many pixels of the map, for REVEAL_DWELL ms, makes it solid;
+// it fades back FADE_DELAY ms after the pointer leaves, and MOVING_HOLD ms after the
+// view stops moving.
+export const MAP_NEAR = 16, REVEAL_DWELL = 80, FADE_DELAY = 500, MOVING_HOLD = 900;
+export const mapStateFor = ({ solid, near, focused, dragging, moving }) =>
+  solid || near || focused || dragging ? 'open' : moving ? 'moving' : 'rest';
+
 export class BoardMap {
   constructor(el, hooks) {
     this.el = el; this.hooks = hooks;
@@ -24,7 +38,13 @@ export class BoardMap {
     this.frame = this.stage.querySelector('.board-map-frame');
     this.ctx = this.canvas.getContext('2d');
     this.visible = false; this.dirty = true; this.box = null; this.raf = 0; this.drag = null;
-    this.bindPointer(); this.bindKeys();
+    this.near = false; this.focused = false; this.moving = false; this.lastView = null;
+    this.timers = { reveal: 0, fade: 0, moving: 0 };
+    this.pin = el.querySelector('[data-map-pin]');
+    this.pinned = !!hooks.loadSolid?.();
+    if (this.pin) this.pin.onclick = () => this.setPinned(!this.pinned);
+    this.bindPointer(); this.bindKeys(); this.bindReveal();
+    this.syncState();
     // Theme changes recolour the silhouettes.
     new MutationObserver(() => this.invalidate()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-appearance'] });
     try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.invalidate()); } catch {}
@@ -35,7 +55,73 @@ export class BoardMap {
     this.visible = on;
     this.el.hidden = !on;
     if (!on) this.endDrag();
+    this.near = false; this.moving = false; this.lastView = null;
+    for (const key in this.timers) { clearTimeout(this.timers[key]); this.timers[key] = 0; }
     if (on) this.layout();
+    this.syncState();
+  }
+  // Hover-less (touch) screens and phone widths cannot reveal by approach: the map stays solid there.
+  alwaysSolid() {
+    let hover = true;
+    try { hover = matchMedia('(hover: hover)').matches; } catch {}
+    return !hover || innerWidth <= 720;
+  }
+  setPinned(on) {
+    this.pinned = !!on;
+    this.hooks.saveSolid?.(this.pinned);
+    this.syncState();
+  }
+  syncState() {
+    const always = this.alwaysSolid();
+    const state = mapStateFor({ solid: this.pinned || always, near: this.near, focused: this.focused, dragging: !!this.drag, moving: this.moving });
+    if (this.el.dataset.state !== state) this.el.dataset.state = state;
+    if (this.pin) {
+      this.pin.hidden = always;
+      this.pin.setAttribute('aria-pressed', String(this.pinned));
+      this.pin.title = this.pinned ? 'Let the map fade when you are away from it' : 'Keep the map solid';
+    }
+  }
+  // The view moved (pan, zoom, fit): show the map half-faded until it settles.
+  markMoving() {
+    clearTimeout(this.timers.moving);
+    if (!this.moving) { this.moving = true; this.syncState(); }
+    this.timers.moving = setTimeout(() => { this.timers.moving = 0; this.moving = false; this.syncState(); }, MOVING_HOLD);
+  }
+  setNear(on) {
+    if (this.near === on) return;
+    this.near = on;
+    this.syncState();
+  }
+  // Approach reveals the map; it is measured from the document because a faint map
+  // takes no pointer events of its own.
+  bindReveal() {
+    const away = () => {
+      clearTimeout(this.timers.reveal); this.timers.reveal = 0;
+      if (!this.near || this.drag || this.timers.fade) return;
+      this.timers.fade = setTimeout(() => { this.timers.fade = 0; if (!this.drag) this.setNear(false); }, FADE_DELAY);
+    };
+    document.addEventListener('pointermove', event => {
+      if (!this.visible || event.pointerType === 'touch') return;
+      const r = this.el.getBoundingClientRect();
+      const inside = event.clientX >= r.left - MAP_NEAR && event.clientX <= r.right + MAP_NEAR && event.clientY >= r.top - MAP_NEAR && event.clientY <= r.bottom + MAP_NEAR;
+      if (!inside) { away(); return; }
+      clearTimeout(this.timers.fade); this.timers.fade = 0;
+      if (this.near || this.timers.reveal || event.buttons) return;
+      this.timers.reveal = setTimeout(() => { this.timers.reveal = 0; this.setNear(true); }, REVEAL_DWELL);
+    }, { passive: true });
+    // The pointer left the window.
+    document.addEventListener('pointerout', event => { if (!event.relatedTarget && this.visible) away(); });
+    // Keyboard focus keeps it solid; focus left by a click does not.
+    const syncFocus = () => {
+      const active = document.activeElement;
+      this.focused = !!active && this.el.contains(active) && !active.hasAttribute('data-pointer-focus');
+      this.syncState();
+    };
+    this.el.addEventListener('focusin', () => setTimeout(syncFocus));
+    this.el.addEventListener('focusout', () => setTimeout(syncFocus));
+    this.el.addEventListener('keydown', event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !this.focused) { this.focused = true; this.syncState(); } }, true);
+    try { matchMedia('(hover: hover)').addEventListener('change', () => this.syncState()); } catch {}
+    addEventListener('resize', () => this.syncState());
   }
   // Content or selection changed: redraw once on the next frame (or when shown).
   invalidate() {
@@ -103,7 +189,9 @@ export class BoardMap {
   }
   syncFrame() {
     if (!this.visible || !this.box) return;
-    const v = this.hooks.view(), box = this.box;
+    const v = this.hooks.view(), box = this.box, last = this.lastView;
+    if (last && (Math.abs(last.x - v.x) > .5 || Math.abs(last.y - v.y) > .5 || Math.abs(last.zoom - v.zoom) > 1e-6)) this.markMoving();
+    this.lastView = { x: v.x, y: v.y, zoom: v.zoom };
     this.frame.hidden = false;
     const x = (-v.x / v.zoom - box.x) * box.s, y = (-v.y / v.zoom - box.y) * box.s;
     const w = Math.max(4, v.width / v.zoom * box.s), h = Math.max(4, v.height / v.zoom * box.s);
@@ -120,6 +208,7 @@ export class BoardMap {
     try { this.stage.releasePointerCapture(this.drag.id); } catch {}
     this.drag = null;
     this.stage.classList.remove('dragging');
+    this.syncState();
   }
   bindPointer() {
     const stage = this.stage;
@@ -134,6 +223,7 @@ export class BoardMap {
       const start = this.toWorld(event.clientX, event.clientY);
       this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, start, last: start, inside, moved: false };
       stage.classList.add('dragging');
+      this.syncState();
       this.hooks.navigate();
     });
     stage.addEventListener('pointermove', event => {

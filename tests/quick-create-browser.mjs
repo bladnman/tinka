@@ -101,10 +101,29 @@ try{
     await page.keyboard.press('Escape');await page.locator('.workspace-card.doc-editing').waitFor({state:'detached'});
   });
 
-  await run('Canvas toolbar: visible and grouped, pan is view-only, tools and visibility persist',async(page,id)=>{
+  await run('Canvas toolbar: tucked behind a handle, A pins it, grouped, pan is view-only, pinning persists',async(page,id)=>{
     assert.equal(await page.locator('[class*=quick-add],[data-quick-add]').count(),0,'no quick-add strip in the top bar');
-    const palette=page.locator('#edit-tools'),toggle=page.locator('#edit-tools-toggle');
-    await palette.waitFor({state:'visible'});
+    const palette=page.locator('#edit-tools'),toggle=page.locator('#edit-tools-toggle'),handle=page.locator('#edit-tools-handle');
+    // By default only a small Tools handle shows; hovering it opens the rail, which tucks away after the pointer leaves.
+    // (Playwright's hover() would retry once the opened rail covers the handle, so move the mouse there.)
+    const hoverHandle=async()=>{const b=await handle.boundingBox();await page.mouse.move(b.x+b.width/2,b.y-30);await page.mouse.move(b.x+b.width/2,b.y+b.height/2);};
+    await handle.waitFor({state:'visible'});
+    assert.equal(await palette.isVisible(),false,'the rail starts tucked away');
+    assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+    await hoverHandle();await palette.waitFor({state:'visible',timeout:2000});
+    assert.equal(await handle.isVisible(),false,'the open rail replaces the handle');
+    await page.mouse.move(200,200);await palette.waitFor({state:'hidden',timeout:3000});await handle.waitFor({state:'visible'});
+    // Using a drawing tool tucks it right away.
+    {const before=(await decos(id)).length;await hoverHandle();await palette.waitFor({state:'visible',timeout:2000});
+     await palette.locator('[data-edit-tool=sticky]').click();
+     await until(async()=>(await decos(id)).length>before);
+     assert.equal(await palette.isVisible(),false,'a drawing tool tucks the rail away');
+     await page.keyboard.press('Escape');await page.mouse.click(1100,820);await page.waitForTimeout(200);}
+    // A pins it open.
+    await page.locator('#viewport').focus();await page.keyboard.press('a');await palette.waitFor({state:'visible'});
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true','A pins the rail open');
+    await page.mouse.move(200,200);await page.waitForTimeout(1500);
+    assert.equal(await palette.isVisible(),true,'a pinned rail stays open');
     assert.deepEqual(await palette.getByRole('group').evaluateAll(groups=>groups.map(group=>group.getAttribute('aria-label'))),['Navigation','Draw','Feedback']);
     const pointer=palette.getByRole('button',{name:'Pointer'}),pan=palette.getByRole('button',{name:'Pan'});
     assert.equal(await pointer.getAttribute('aria-pressed'),'true');
@@ -121,7 +140,7 @@ try{
     await page.keyboard.press('Escape');
     assert.equal(await pointer.getAttribute('aria-pressed'),'true');
     assert.equal(await toggle.getAttribute('aria-pressed'),'true');
-    await page.keyboard.press('a');await palette.waitFor({state:'hidden'});
+    await page.keyboard.press('a');await palette.waitFor({state:'hidden'});await handle.waitFor({state:'visible'});
     await toggle.click();await palette.waitFor({state:'visible'});
     for(const [tool,check] of [['text',d=>d.type==='text'],['sticky',d=>d.shape==='rectangle'],['rounded',d=>d.shape==='rounded'],['arrow',d=>d.type==='line']]){
       const before=(await decos(id)).length;
@@ -141,7 +160,8 @@ try{
     assert.ok(narrow.x>=0&&narrow.x+narrow.width<=320,'the complete rail fits');
     await page.reload();await page.locator('#edit-tools').waitFor({state:'visible',timeout:8000});
     await page.locator('#edit-tools-toggle').click();await page.reload();await page.waitForSelector('#edit-tools-toggle');await page.waitForTimeout(500);
-    assert.equal(await page.locator('#edit-tools').isVisible(),false,'off state survives reload');
+    assert.equal(await page.locator('#edit-tools').isVisible(),false,'unpinned state survives reload');
+    assert.equal(await page.locator('#edit-tools-handle').isVisible(),true,'the handle is back after unpinning');
   });
 
   await run('Paste plain text creates a note',async(page,id)=>{

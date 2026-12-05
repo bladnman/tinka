@@ -35,8 +35,11 @@ export function wheelZoomFactor(event) {
   const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 100 : event.deltaY;
   return Math.exp(-Math.max(-30, Math.min(30, delta)) / 100);
 }
-// A board counts as large, so its map opens by itself on desktop widths, when
-// fitting all of it would need less than this zoom.
-export const LARGE_BOARD_ZOOM = .4;
+// The board map opens by itself on desktop widths when the board holds at least
+// MAP_AUTO_THINGS things (cards and drawings; arrows and stickers do not count) and
+// fitting all of it would need less than MAP_AUTO_ZOOM.
+export const MAP_AUTO_ZOOM = .75;
+export const MAP_AUTO_THINGS = 2;
+export const mapWantedByBoard = (things, fitZoom) => things >= MAP_AUTO_THINGS && Number.isFinite(fitZoom) && fitZoom < MAP_AUTO_ZOOM;
 // Two views match when pan and zoom agree to within rounding.
 export const sameView = (a, b) => !!a && !!b && Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.zoom - b.zoom) < 1e-4;
