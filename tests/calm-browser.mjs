@@ -64,7 +64,7 @@ try{
  assert.equal(await page.locator('.workspace-card.selected').count(),2);
  assert.match(await page.locator('#workspace-selection strong').innerText(),/2 selected/);
  const ring=await card(a).evaluate(el=>getComputedStyle(el).outlineColor);assert.equal(ring,'rgb(98, 117, 74)','Selection ring is the one green');
- const bar=await page.locator('#workspace-selection').boundingBox();assert.ok(bar.y>900-80,'Selection bar floats at the bottom');
+ const bar=await page.locator('#workspace-selection').boundingBox(),pill=await page.locator('.canvas-footer .zoom-pill').boundingBox();assert.ok(bar.y>900-160&&bar.y+bar.height<=pill.y,`Selection bar floats at the bottom, just above the footer controls: bar ${bar.y}–${bar.y+bar.height}, pill top ${pill.y}`);
  await page.screenshot({path:path.join(evidence,'calm-selection.png')});
  await page.keyboard.press('Escape');assert.equal(await page.locator('.workspace-card.selected').count(),0);
  // Right-click gives a short menu; Details… opens the Inspector. ⌘I does the same for one selection.
