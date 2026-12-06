@@ -143,7 +143,9 @@ try{
   await dragCase('conflict-panel',{grabSelector:grab.panel,watch:[sel.panel],kinds:['panel'],dx:30,dy:30,
     during:()=>op({type:'updatePlacement',placementId:ids.panel,patch:{x:300,y:0}})});
   assert.deepEqual(await expectRolledBack('conflict-panel-result','panel'),{x:300,y:0},'Another writer\'s card move is not overwritten');
-  const fail=async route=>{if(['updatePlacement','updateDecoration'].includes(route.request().postDataJSON()?.type))return route.fulfill({status:500,contentType:'application/json',body:'{"error":"Request failed."}'});await new Promise(r=>setTimeout(r,delay));return route.continue();};
+  // Structural writes arrive wrapped as {type:'guarded',operation} since 1.6.
+  const opType=body=>body?.type==='guarded'?body.operation?.type:body?.type;
+  const fail=async route=>{if(['updatePlacement','updateDecoration'].includes(opType(route.request().postDataJSON())))return route.fulfill({status:500,contentType:'application/json',body:'{"error":"Request failed."}'});await new Promise(r=>setTimeout(r,delay));return route.continue();};
   await page.unroute('**/api/operations');await page.route('**/api/operations',fail);
   const beforeFail={sticky:await geometry('sticky'),panel:await geometry('panel')};
   await dragCase('failed-sticky',{grabSelector:grab.sticky,watch:[sel.sticky],kinds:['sticky'],dx:-40,dy:40});
