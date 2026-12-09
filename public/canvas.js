@@ -641,8 +641,8 @@ const readerResource = new ReaderResourceSurface($('active-reader'), {
   onImageSize: (width, height) => readerCanvas.setResourceSize(width, height),
 });
 function syncReaderZoom(view) {
-  // A fitted view can change its default fit with the stage's shape (a resize, a late image size).
-  if (readerCanvas.fitted) renderFitControls();
+  // The pill names the fit in use, which changes with the zoom and with the stage's shape.
+  renderFitControls();
   const percent = Math.round(view.zoom * 100);
   const toggle = $('reader-zoom-toggle');
   if (toggle.textContent !== `${percent}%`) { toggle.textContent = `${percent}%`; toggle.setAttribute('aria-label', `Zoom ${percent}%, zoom and view options`); }
@@ -664,10 +664,10 @@ function sendPreferences() {
   $('active-reader').contentWindow?.postMessage({ type: 'reader-preferences', theme: readerView.theme, scale: readerView.type }, location.origin);
 }
 
-// Fit width for pages and documents (their width in view, from the top; pan or scroll for the
-// rest). Images, PDFs, video and other media fit the page (all of it in view), unless their
-// shape is page-like and tall, as a document saved as one long image is: those fit their width
-// too (ReaderCanvas.defaultFit, shapeFit in reader-canvas.js). The % menu offers both fits.
+// Pages and documents open at Fit width (their width in view, from the top; pan or scroll for
+// the rest). Images and other media open at the fit their shape calls for: Fit width unless Fit
+// page shows nearly as much (ReaderCanvas.defaultFit, shapeFit in reader-canvas.js). PDFs and
+// video take the stage's size, so both fits are the same. The % menu offers both fits.
 const FIT_WIDTH_KINDS = new Set(['html', 'markdown', 'note', 'text', 'url']);
 function readerFitMode() {
   return active && FIT_WIDTH_KINDS.has(descriptor(active, currentVariant()).kind) ? 'width' : 'page';
@@ -675,24 +675,37 @@ function readerFitMode() {
 const FIT_NAMES = { width: 'Fit width', page: 'Fit page' };
 const setText = (element, text) => { if (element.textContent !== text) element.textContent = text; };
 const setAttr = (element, name, value) => { if (element.getAttribute(name) !== value) element.setAttribute(name, value); };
-// The pill's Fit names this Tinka's default fit (F, ⇧1); the % menu offers both, the other on ⇧2,
-// and marks the one the fitted view uses.
+const FIT_ICONS = {
+  page: '<path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4"/>',
+  width: '<path d="M3.5 4.5v11M16.5 4.5v11M6.5 10h7M8.5 8 6.5 10l2 2M11.5 8l2 2-2 2"/>',
+};
+const FIT_KEYS = { width: ['⇧1', 'Shift+1'], page: ['⇧2', 'Shift+2'] };
+const otherFit = mode => mode === 'width' ? 'page' : 'width';
+// The pill's Fit names the fit in use (pressed), or while zoomed or filled the fit it goes back
+// to; clicking it (or F) switches to the other fit. The % menu offers both with their zoom,
+// Fit width on ⇧1 and Fit page on ⇧2, and marks the one in use.
 function renderFitControls() {
-  const fallback = readerCanvas.defaultFit(), byWidth = fallback === 'width', fitName = FIT_NAMES[fallback];
+  const used = readerCanvas.fitInUse(), shown = used || readerCanvas.currentFit(), zooms = readerCanvas.fitZooms();
+  const same = readerCanvas.sameFits(), to = same ? shown : otherFit(shown), pct = mode => `${Math.round(zooms[mode] * 100)}%`;
   const fit = $('reader-fit');
-  setText(fit.querySelector('.fit-label'), fitName);
-  setAttr(fit, 'aria-label', fitName);
+  setText(fit.querySelector('.fit-label'), FIT_NAMES[shown]);
+  setAttr(fit, 'aria-label', FIT_NAMES[shown]);
+  setAttr(fit, 'aria-pressed', String(!!used));
+  const icon = fit.querySelector('svg');
+  if (icon.dataset.fit !== shown) { icon.innerHTML = FIT_ICONS[shown]; icon.dataset.fit = shown; }
   const title = readerView.size === 'fill'
-    ? `Show it at its saved size, ${byWidth ? 'fitted to the width' : 'all of it in view'} (F or ⇧1)`
-    : byWidth ? 'Fit the width in view, from the top; pan or scroll for the rest (F or ⇧1)' : 'Fit all of this Tinka in view (F or ⇧1)';
+    ? `Show it at its saved size, ${shown === 'width' ? 'fitted to the width' : 'all of it in view'} (F)`
+    : !used ? `Back to ${FIT_NAMES[shown]} (${pct(shown)}) (F)`
+      : same ? `Showing ${FIT_NAMES[used]} (${pct(used)}); width and page are the same here (F)`
+        : `Showing ${FIT_NAMES[used]} (${pct(used)}) · click for ${FIT_NAMES[to]} (${pct(to)}) (F)`;
   if (fit.title !== title) fit.title = title;
-  const current = readerCanvas.fitted && !readerCanvas.fill ? readerCanvas.currentFit() : null;
   document.querySelectorAll('#reader-zoom-menu [data-reader-fit]').forEach(item => {
-    const mode = item.dataset.readerFit, preset = mode === fallback;
-    setAttr(item, 'aria-pressed', String(mode === current));
-    setAttr(item, 'aria-keyshortcuts', preset ? 'F Shift+1' : 'Shift+2');
-    setText(item.querySelector('kbd'), preset ? 'F' : '⇧2');
-    const tip = `${mode === 'width' ? 'Its width in view, from the top' : 'All of it in view'}${preset ? ' · the default here (F or ⇧1)' : ' (⇧2)'}`;
+    const mode = item.dataset.readerFit;
+    setAttr(item, 'aria-pressed', String(mode === used));
+    setAttr(item, 'aria-keyshortcuts', FIT_KEYS[mode][1]);
+    setText(item.querySelector('kbd'), FIT_KEYS[mode][0]);
+    setText(item.querySelector('.fit-zoom'), readerView.size === 'fill' ? '' : pct(mode));
+    const tip = `${mode === 'width' ? 'Its width in view, from the top' : 'All of it in view'} (${FIT_KEYS[mode][0]})`;
     if (item.title !== tip) item.title = tip;
   });
 }
@@ -719,9 +732,6 @@ function renderSizeControls() {
   $('custom-size').textContent = customText;
   $('reader-zoom-toggle').title = `Zoom and view · Window: ${SIZE_NAMES[size]}${size === 'custom' ? ` ${customText}` : ''}${variant ? ` · Version: ${variant.name}` : ''}`;
 }
-
-// The fit that is not this Tinka's default, offered on ⇧2.
-function otherFit() { return readerCanvas.defaultFit() === 'width' ? 'page' : 'width'; }
 
 function setReaderSize(size) {
   const viewer = $('reader-window');
@@ -966,7 +976,7 @@ function openReader(key, revision = null, { history: mode = 'push', focus = 'tin
     setNotesOpen(notesOpen, { focus: false });
   }
   // Each Tinka or version opens in its default view: HTML fills the window, other kinds fit
-  // (documents and page-like tall images their width, other images, PDFs and video all of them).
+  // (documents their width; images by shape, mostly their width; PDFs and video all of them).
   // A chosen Window size (Compact, Standard, Wide, Custom) carries over while stepping.
   if (opening || ['fill', 'fit'].includes(readerView.size)) setReaderSize('fill');
   renderRevisionOptions();
@@ -1205,8 +1215,8 @@ function readerShortcuts() {
     <dt>← · →</dt><dd>Previous · next, while Tinka (not the content) has focus</dd>
     <dt>${MOD}↑ · Escape</dt><dd>Up to the board</dd>
     <dt>${MOD}↓</dt><dd>Down into this Tinka's own board, when it has one</dd>
-    <dt>F · Shift-1</dt><dd>Fit: a page, document or tall page-like image to its width; other images, PDFs and video whole</dd>
-    <dt>Shift-2</dt><dd>The other fit: Fit page where the default is Fit width, and the reverse</dd>
+    <dt>F</dt><dd>Switch between Fit width and Fit page (back to the fit, when zoomed)</dd>
+    <dt>Shift-1 · Shift-2</dt><dd>Fit width · Fit page</dd>
     <dt>Shift-0 · + · −</dt><dd>Zoom to 100% · zoom in · zoom out</dd>
     <dt>⌘/Ctrl-scroll · pinch</dt><dd>Zoom the Tinka, also over local content; the page never zooms</dd>
     <dt>Drag the background · Space-drag</dt><dd>Pan</dd>
@@ -1229,11 +1239,11 @@ function runReaderCommand(command, { fromFrame = false } = {}) {
   if (command === 'previous' || command === 'next') { stepReader(command === 'next' ? 1 : -1, { focus: fromFrame ? 'tinka' : 'keep' }); return true; }
   if (command === 'up') { closeReader(); return true; }
   if (command === 'down') return goDown();
-  if (command === 'fit') { readerCanvas.fit(); return true; }
-  if (command === 'fit-other') { readerCanvas.fit(otherFit()); return true; }
+  if (command === 'fit') { readerCanvas.toggleFit(); return true; }
+  if (command === 'fit-width' || command === 'fit-page') { readerCanvas.fit(command.slice(4)); return true; }
   if (command === 'actual-size') { readerCanvas.zoomTo(1); return true; }
-  if (command === 'zoom-in') { readerCanvas.zoomTo(readerCanvas.view.zoom * 1.25); return true; }
-  if (command === 'zoom-out') { readerCanvas.zoomTo(readerCanvas.view.zoom / 1.25); return true; }
+  if (command === 'zoom-in') { readerCanvas.stepZoom(1); return true; }
+  if (command === 'zoom-out') { readerCanvas.stepZoom(-1); return true; }
   if (command === 'shortcuts') { readerShortcuts(); return true; }
   return false;
 }
@@ -1296,7 +1306,7 @@ function forwardFrame(frame) {
     if (!dx && !dy) return;
     if (contentScrolls(event.target, dx, dy, window) && !(readerCanvas.canPan(-dx, -dy) && !contentScrolls(event.target, dx, dy, window, { further: true }))) return;
     event.preventDefault();
-    readerCanvas.panBy(-dx, -dy);
+    readerCanvas.wheelPan(dx, dy, event);
   }, { passive: false });
   let gestureScale = 1;
   win.addEventListener('gesturestart', event => { if (readerBlocked()) return; event.preventDefault(); gestureScale = 1; });
@@ -2159,10 +2169,10 @@ $('reader-search').onclick = () => document.dispatchEvent(new CustomEvent('tinka
 $('reader-info-toggle').onclick = () => setReaderInfoOpen(readerInfo.hidden, { focus: true });
 // The pill: − · % menu (zoom, window and version, light, type size, standalone) · + · Back · Fit.
 $('reader-zoom-toggle').onclick = () => setReaderMenuOpen($('reader-zoom-menu').hidden);
-$('reader-zoom-minus').onclick = () => readerCanvas.zoomTo(readerCanvas.view.zoom / 1.25);
-$('reader-zoom-plus').onclick = () => readerCanvas.zoomTo(readerCanvas.view.zoom * 1.25);
+$('reader-zoom-minus').onclick = () => readerCanvas.stepZoom(-1);
+$('reader-zoom-plus').onclick = () => readerCanvas.stepZoom(1);
 bindZoomSlider($('reader-zoom-slider'),value=>readerCanvas.zoomTo(value));
-$('reader-fit').onclick = () => readerCanvas.fit();
+$('reader-fit').onclick = () => readerCanvas.toggleFit();
 $('reader-fill').onclick = () => setReaderSize('fill');
 $('reader-view-back').onclick = () => readerCanvas.back();
 $('reader-zoom-menu').addEventListener('click', event => {

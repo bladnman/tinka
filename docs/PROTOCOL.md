@@ -520,18 +520,24 @@ browser view only: nothing is stored and no metadata changes.
 On the saved-size surface HTML uses the placement's authored `presentation.viewport`
 (1000×720 when omitted). An image uses its decoded natural dimensions, bounded to
 16384 per side while keeping its aspect ratio; images, PDFs, documents and other
-kinds have no Fill. Fit never magnifies past 100% and follows the kind and shape. HTML,
-Markdown, notes, text and links use **Fit width**: the surface's width fills the stage,
-and a surface taller than the stage starts at its top, with the rest a pan or native
-scroll away. Images, PDFs, video and other media use **Fit page**, framing the whole
-surface, unless the surface is page-like and tall: at least 2.5 times as tall as it is
-wide (taller than any phone screen) and Fit page would show it at under half the scale
-Fit width would. Those, such as a document rendered to one long image, default to Fit
-width. The pill's Fit button names the default (F or ⇧1). The % menu offers both Fit
-width and Fit page for every kind, marking the one the fitted view uses; ⇧2 gives the
-one that is not the default. A chosen fit lasts until the next Tinka or version, or F.
-No item field selects it; an HTML chart fits its width like any page, and zooming out
-(−) or Fit page shows all of it. Pan
+kinds have no Fill. Fit never magnifies past 100% and opens by kind and shape. HTML,
+Markdown, notes, text and links open at **Fit width**: the surface's width fills the
+stage, and a surface taller than the stage starts at its top, with the rest a pan or
+native scroll away. Images and other media open width first: at Fit width, unless
+**Fit page** (the whole surface, centered) would show it at 75% or more of Fit width's
+scale. A surface no wider than the stage opens at Fit page unless it is page-like and
+tall (at least 2.5 times as tall as wide, and Fit page under half Fit width's scale).
+So a document rendered to one long image, or a portrait photo, opens at its width;
+landscape photos, slides, wide diagrams, phone screenshots and icons show whole; PDFs
+and video take the stage's size, so both fits match. The pill's Fit button names the
+fit in use and switches to the other one (F does the same; zoomed off a fit, it goes
+back to it). The % menu offers Fit width (⇧1) and Fit page (⇧2) for every kind with
+their zoom, marking the one in use. − and + stop on either fit as they pass it. A
+chosen fit lasts until the next Tinka or version. A wheel or trackpad scroll that pans
+the surface keeps to its main direction until it pauses; Shift-scroll and dragging
+pan sideways, and a surface much wider than the stage scrolls freely. No item field
+selects the fit; an HTML chart opens at its width like any page, and zooming out (−)
+or Fit page shows all of it. Pan
 clamps to the surface's bounds, with smaller content centered. There is no outer
 card border or padding. The native header, conditional file-version strip,
 Inspector, notes and floating view controls remain available.

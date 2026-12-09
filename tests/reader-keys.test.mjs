@@ -46,9 +46,9 @@ test('brackets and plain arrows are the fallback', () => {
 
 test('view keys', () => {
   assert.equal(readerCommand(key('f')), 'fit');
-  assert.equal(readerCommand(key('!', {shiftKey: true, code: 'Digit1'})), 'fit');
-  assert.equal(readerCommand(key('@', {shiftKey: true, code: 'Digit2'})), 'fit-other');
-  assert.equal(readerCommand(key('"', {shiftKey: true, code: 'Digit2'})), 'fit-other', 'By physical key, on any layout');
+  assert.equal(readerCommand(key('!', {shiftKey: true, code: 'Digit1'})), 'fit-width');
+  assert.equal(readerCommand(key('@', {shiftKey: true, code: 'Digit2'})), 'fit-page');
+  assert.equal(readerCommand(key('"', {shiftKey: true, code: 'Digit2'})), 'fit-page', 'By physical key, on any layout');
   assert.equal(readerCommand(key('2')), null, 'Plain 2 is not a fit');
   assert.equal(readerCommand(key(')', {shiftKey: true, code: 'Digit0'})), 'actual-size');
   assert.equal(readerCommand(key('=', {shiftKey: false})), 'zoom-in');

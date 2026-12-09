@@ -29,10 +29,10 @@ export function readerCommand(event, { mac = false, editable = false, tinkaFocus
   if (event.altKey || event.ctrlKey) return null;
   if (!event.shiftKey && tinkaFocus && (key === 'ArrowLeft' || key === 'ArrowRight')) return ARROWS[key];
   const shifted = digit => event.shiftKey && (event.code ? event.code === `Digit${digit}` : key === '!@)'[digit === 0 ? 2 : digit - 1]);
-  if ((!event.shiftKey && (key === 'f' || key === 'F')) || shifted(1)) return 'fit';
-  // ⇧2 is the other fit (Fit page where Fit width is the default, and the reverse), as the
-  // board's ⇧2 is its second fit.
-  if (shifted(2)) return 'fit-other';
+  // F switches between Fit width and Fit page (as the pill does); ⇧1 is Fit width, ⇧2 Fit page.
+  if (!event.shiftKey && (key === 'f' || key === 'F')) return 'fit';
+  if (shifted(1)) return 'fit-width';
+  if (shifted(2)) return 'fit-page';
   if (shifted(0)) return 'actual-size';
   if (key === '+' || key === '=') return 'zoom-in';
   if (key === '-' || key === '_') return 'zoom-out';

@@ -62,11 +62,19 @@ try{
  await wheel(0,-240);ok((await plane()).y>side.y+200,'Wheel back up pans back');
  // (2) Control-scroll over the image still zooms.
  const before=await plane();await wheel(0,60,'Control');ok((await plane()).zoom<before.zoom*.9,'Control-scroll still zooms out over the image');
- // (3) Fit now frames the resource without card padding; wheel cannot pan it beyond bounds.
- await page.locator('#reader-fit').click();await page.waitForTimeout(60);
+ // (3) Fit page frames the resource without card padding; wheel cannot pan it beyond bounds.
+ await page.locator('#reader-zoom-toggle').click();await page.locator('#reader-zoom-menu [data-reader-fit=page]').click();await page.waitForTimeout(60);
  const fitted=await plane();await page.mouse.move(cx,cy);await wheel(0,120);
  assert.deepEqual(await plane(),fitted,'A fitted image remains centered at its bounds');checks++;
  ok(await page.locator('#reader-window').evaluate(e=>getComputedStyle(e).paddingBottom)==='0px','The resource surface has no nested card padding');
+ // (3b) A diagonal scroll over a window a little wider than the stage keeps to its main direction;
+ // after a pause a sideways gesture moves sideways, and Shift-scroll still does.
+ await page.locator('#reader-zoom-toggle').click();await page.locator('#reader-zoom-menu [data-reader-fit=width]').click();await page.waitForTimeout(60);
+ await page.locator('#reader-zoom-plus').click();await page.waitForTimeout(60);
+ const wider=await plane();ok(wider.zoom*1600>stage.width&&wider.zoom*1600<1.5*stage.width,`The window is a little wider than the stage: ${wider.zoom}`);
+ await page.mouse.move(cx,cy);await wheel(60,240);const down=await plane();ok(down.y<wider.y-100&&down.x===wider.x,`A mostly-down scroll moves only down: ${JSON.stringify([wider,down])}`);
+ await page.waitForTimeout(260);await wheel(-240,20);const across=await plane();ok(across.x>down.x+50&&across.y===down.y,`A new sideways gesture moves only sideways: ${JSON.stringify([down,across])}`);
+ await page.waitForTimeout(260);await wheel(0,200,'Shift');ok((await plane()).x<across.x-50,'Shift-scroll pans sideways');
 
  // (4) A long Markdown document scrolls itself; the canvas stays still.
  await open(doc.placementIds[0],new Function(`return ${inner}?.querySelector('.markdown p')`));

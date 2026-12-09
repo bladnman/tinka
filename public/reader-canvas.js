@@ -2,10 +2,11 @@
 // zooms like a board. ⌘/Ctrl-scroll and pinch zoom the sheet about the pointer; the
 // page and Tinka's own chrome never zoom. Fit returns to the fitted view, never past 100%:
 // Fit width (the window's width in sight, from its top; pan or scroll for the rest) or Fit
-// page (the whole window in sight). Pages and documents default to Fit width; images, PDFs
-// and video to Fit page unless they are page-like and tall (`shapeFit`). Either can be
-// chosen (`fit(mode)`); plain Fit returns to the default. Back returns to the view before
-// that fit.
+// page (the whole window in sight). Pages and documents default to Fit width; images and
+// other fixed-size media open at the fit their shape calls for (`shapeFit`). Either can be
+// chosen (`fit(mode)`), and `toggleFit` switches to the fit not in use. Back returns to the
+// view before that fit. − / + stop on either fit as they pass it (`stepZoom`), and a scroll
+// gesture over fixed-size content keeps to its main direction (`steadyWheel`).
 // Canvas zoom magnifies a fixed-size window; it never reflows it (Window and Type size do).
 // Fill (HTML's default) is the other view: the window is the whole stage, so the page lays
 // out at the real available size as it does standalone, and zoom there is the browser's own
@@ -17,18 +18,27 @@ import {clampZoom, sameView, wheelZoomFactor} from './canvas-zoom.js';
 
 // A fitted Tinka shows its window at its true size or smaller.
 export const READER_FIT_MAX_ZOOM = 1;
-// The default fit for images, PDFs, video and other media, by shape. Fit page, unless the
-// surface is page-like and tall: at least TALL_ASPECT times as tall as it is wide (taller
-// than any phone screen, so screenshots and portrait photos still show whole) and Fit page
-// would show it at under TALL_SCALE of the scale Fit width would (so a small tall image that
-// nearly fits still shows whole). A rendered document saved as one long image, say
-// 2344 × 6441, then opens at its width from the top (61% in a 1440-wide stage), not 13% whole.
-export const TALL_ASPECT = 2.5, TALL_SCALE = .5;
+// The opening fit for images and other fixed-size media, by shape ("width first"): Fit width,
+// unless Fit page would show it at WIDTH_FIRST (75%) or more of Fit width's scale, when little
+// is gained by cropping, so it fits whole. Content no wider than the stage (a phone screenshot,
+// an icon) fits whole, unless it is page-like and tall: at least TALL_ASPECT times as tall as
+// wide (taller than any phone screen) and Fit page under TALL_SCALE of Fit width's scale; then
+// Fit width (at most 100%, from the top). Neither fit passes 100%. So a 2344 × 4833 or
+// 2344 × 6441 rendered page opens at its width from the top (61% in a 1440-wide stage), as do
+// a portrait photo (cropped) and a 1000 × 6000 page in a wider stage (100%); landscape photos,
+// slides, wide diagrams and phone screenshots show whole.
+export const WIDTH_FIRST = .75, TALL_ASPECT = 2.5, TALL_SCALE = .5;
 export function shapeFit(room, width, height) {
   if (![room?.width, room?.height, width, height].every(n => Number.isFinite(n) && n > 0)) return 'page';
   const byWidth = Math.min(READER_FIT_MAX_ZOOM, room.width / width), byPage = Math.min(byWidth, room.height / height);
-  return height >= TALL_ASPECT * width && byPage < TALL_SCALE * byWidth ? 'width' : 'page';
+  if (width <= room.width) return height >= TALL_ASPECT * width && byPage < TALL_SCALE * byWidth ? 'width' : 'page';
+  return byPage < WIDTH_FIRST * byWidth ? 'width' : 'page';
 }
+// A scroll gesture keeps to its main direction until it pauses this long, unless the content
+// is more than STEADY_WIDE times as wide as the stage, where sideways matters as much.
+export const STEADY_PAUSE = 200, STEADY_WIDE = 1.5;
+// − / + step by this factor, stopping on Fit width or Fit page when a step would pass one.
+export const ZOOM_STEP = 1.25;
 // A filled page zooms over the browser's own page-zoom range (25%–500%): its layout size is the
 // stage divided by the zoom, so the range also bounds how large a page Tinka asks it to lay out.
 export const FILL_MIN_ZOOM = .25, FILL_MAX_ZOOM = 5;
@@ -92,11 +102,14 @@ export class ReaderCanvas {
     this.view = { zoom: 1, x: 0, y: 0 };
     this.fitted = true;
     this.fill = false;
-    // The kind's rule: 'width' always fits the window's width (pages, documents); 'page'
-    // fits all of it unless its shape is page-like and tall (images, PDFs, video; shapeFit).
+    // The kind's rule: 'width' always opens at the window's width (pages, documents); 'page'
+    // opens at the fit its shape calls for (images, PDFs, video; shapeFit).
     this.fitMode = 'page';
-    // A fit the person chose from the % menu (or ⇧2) for this Tinka, else null: the default.
+    // A fit the person chose (pill, % menu, F, ⇧1, ⇧2) for this Tinka, else null: the default.
     this.fitChoice = null;
+    // The direction the current scroll gesture keeps to ('x' or 'y'), and when it last moved.
+    this.wheelAxis = null;
+    this.wheelAt = 0;
     this.backView = null;
     this.glide = 0;
     this.pointers = new Map();
@@ -151,14 +164,55 @@ export class ReaderCanvas {
     const { width, height } = this.area(), i = this.insets();
     return { width: width - i.left - i.right, height: height - i.top - i.bottom };
   }
-  // The fit Fit (F, ⇧1) returns to: the kind's rule, and for media its shape.
-  defaultFit() {
-    return this.fitMode === 'width' ? 'width' : shapeFit(this.fitRoom(), this.sheet.offsetWidth, this.sheet.offsetHeight);
+  // The fixed size the fits frame: the window, or while filled the saved size Fit returns to.
+  fixedSize() {
+    if (this.fill && this.resourceSize) return this.resourceSize;
+    return { width: Math.max(1, this.sheet.offsetWidth), height: Math.max(1, this.sheet.offsetHeight) };
   }
-  // The fit in use: the person's choice, else the default.
+  // The fit a Tinka opens at: the kind's rule, and for media its shape.
+  defaultFit() {
+    if (this.fitMode === 'width') return 'width';
+    const { width, height } = this.fixedSize();
+    return shapeFit(this.fitRoom(), width, height);
+  }
+  // The fit to show: the person's choice, else the default.
   currentFit() { return this.fitChoice || this.defaultFit(); }
   // A new Tinka or version starts from its kind's default fit.
   setFitMode(mode) { this.fitMode = mode === 'width' ? 'width' : 'page'; this.fitChoice = null; }
+  // The zoom each fit gives the fixed size, never past 100%.
+  fitZooms() {
+    const room = this.fitRoom(), { width: w, height: h } = this.fixedSize();
+    const width = Math.min(READER_FIT_MAX_ZOOM, room.width / w);
+    return { width: clampZoom(width), page: clampZoom(Math.min(width, room.height / h)) };
+  }
+  // Whether both fits give the same zoom (something that fits either way).
+  sameFits() { const z = this.fitZooms(); return Math.abs(z.width - z.page) < 1e-4; }
+  // The fit the view shows now: the fitted view's, or a fit's zoom reached another way (− / +,
+  // the slider); null while filled or at any other zoom.
+  fitInUse() {
+    if (this.fill) return null;
+    if (this.fitted) return this.currentFit();
+    const z = this.fitZooms(), near = value => Math.abs(this.view.zoom - value) < 1e-3;
+    if (near(z.width) && near(z.page)) return this.currentFit();
+    return near(z.width) ? 'width' : near(z.page) ? 'page' : null;
+  }
+  // The pill and F: in a fit, switch to the other one; otherwise go back to the fit to show.
+  toggleFit() {
+    const used = this.fitInUse();
+    if (!used) return this.fit(this.fitChoice);
+    const to = this.sameFits() ? used : used === 'width' ? 'page' : 'width';
+    return this.fit(to === this.defaultFit() ? null : to);
+  }
+  // − (dir < 0) / + (dir > 0): a ZOOM_STEP step, stopping on Fit width or Fit page if it passes one.
+  stepZoom(dir) {
+    const zoom = this.view.zoom, next = dir > 0 ? zoom * ZOOM_STEP : zoom / ZOOM_STEP;
+    if (!this.fill) {
+      const z = this.fitZooms();
+      const stops = [z.width, z.page].filter(s => dir > 0 ? s > zoom * 1.001 && s < next * .999 : s < zoom * .999 && s > next * 1.001);
+      if (stops.length) return this.zoomTo(dir > 0 ? Math.min(...stops) : Math.max(...stops));
+    }
+    return this.zoomTo(next);
+  }
   fittedView() {
     if (this.fill) return { zoom: 1, x: 0, y: 0 };
     const i = this.insets(), room = this.fitRoom();
@@ -290,6 +344,20 @@ export class ReaderCanvas {
     if (event.shiftKey && !dx) [dx, dy] = [dy, 0];
     return { dx, dy };
   }
+  // A scroll that pans fixed-size content keeps to the gesture's main direction (so reading down
+  // a page never drifts sideways) until it pauses STEADY_PAUSE ms. Shift-scroll, dragging and
+  // content more than STEADY_WIDE times the stage's width still go sideways.
+  steadyWheel(dx, dy, event, now = performance.now()) {
+    if (event?.shiftKey || this.fill || this.sheet.offsetWidth * this.view.zoom >= STEADY_WIDE * this.area().width) return { dx, dy };
+    if (!this.wheelAxis || now - this.wheelAt > STEADY_PAUSE) this.wheelAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    this.wheelAt = now;
+    return this.wheelAxis === 'y' ? { dx: 0, dy } : { dx, dy: 0 };
+  }
+  // Pan by a wheel event's movement, steadied.
+  wheelPan(dx, dy, event) {
+    const steady = this.steadyWheel(dx, dy, event);
+    this.panBy(-steady.dx, -steady.dy);
+  }
   bind() {
     const stage = this.stage;
     stage.addEventListener('wheel', event => {
@@ -298,7 +366,7 @@ export class ReaderCanvas {
       if (!this.background(event.target) && event.target !== this.sheet) return;
       event.preventDefault();
       const { dx, dy } = this.wheelDelta(event);
-      this.panBy(-dx, -dy);
+      this.wheelPan(dx, dy, event);
     }, { passive: false });
     stage.addEventListener('pointerdown', event => {
       if (!this.background(event.target) || (event.pointerType === 'mouse' && event.button !== 0)) return;

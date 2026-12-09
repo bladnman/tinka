@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {ReaderCanvas, resourceSize, shapeFit, FILL_MIN_ZOOM, FILL_MAX_ZOOM} from '../public/reader-canvas.js';
+import {ReaderCanvas, resourceSize, shapeFit, FILL_MIN_ZOOM, FILL_MAX_ZOOM, STEADY_PAUSE} from '../public/reader-canvas.js';
 
 test('resource dimensions reject invalid input and bound decoded images without changing aspect', () => {
   for (const pair of [[NaN, 20], [Infinity, 20], [20, 0], [-1, 20], ['400', 200]]) assert.equal(resourceSize(...pair), null);
@@ -84,7 +84,7 @@ test('Fit width fills a page to its width from the top; Fit page frames all of i
   const phone = fitted('width', 2360, 1822, {width:390, height:700});
   assert.ok(Math.abs(phone.zoom - 390/2360) < 1e-9 && phone.y === Math.round((700 - 1822 * 390/2360) / 2));
 });
-test('The default fit follows the kind, and for media a page-like tall shape; a choice overrides it', () => {
+test('The default fit follows the kind, and for media its shape (width first); a choice overrides it', () => {
   const room = {width:1440, height:948};
   const canvas = (fitMode, w, h, area = room) => Object.assign(Object.create(ReaderCanvas.prototype), {fill:false, fitMode, fitChoice:null, area:() => area, sheet:{offsetWidth:w, offsetHeight:h}});
   // A document saved as one tall image (2344 × 6441) fits its width at 61% from the top, not 15% whole.
@@ -92,13 +92,24 @@ test('The default fit follows the kind, and for media a page-like tall shape; a 
   assert.equal(tall.defaultFit(), 'width');
   const view = tall.fittedView();
   assert.ok(Math.abs(view.zoom - 1440/2344) < 1e-9 && view.y === 0, `tall page-like image: ${view.zoom}`);
-  // Photos, landscape images, slides and phone screenshots stay whole.
-  for (const [w, h] of [[1600, 1260], [4032, 3024], [3024, 4032], [1920, 1080], [1179, 2556], [1080, 2400]]) assert.equal(shapeFit(room, w, h), 'page', `${w} × ${h} stays Fit page`);
+  // Width first: Fit width unless Fit page shows at least 75% of its scale. A 2344 × 4833 decide
+  // tile and a portrait photo (cropped, accepted) open at their width in a 1440 × 848 stage.
+  const desk = {width:1440, height:848};
+  for (const [w, h] of [[2344, 4833], [2344, 6441], [3024, 4032]]) assert.equal(shapeFit(desk, w, h), 'width', `${w} × ${h} opens at Fit width`);
+  // Landscape photos, slides, wide diagrams and icons stay whole; so does anything no wider than
+  // the stage that is not page-like and tall (a phone screenshot at a desktop window).
+  for (const [w, h] of [[4032, 3024], [1920, 1080], [3200, 900], [96, 96], [1179, 2556], [1080, 2400]]) assert.equal(shapeFit(desk, w, h), 'page', `${w} × ${h} stays Fit page`);
+  for (const [w, h] of [[1600, 1260], [1179, 2556]]) assert.equal(shapeFit(room, w, h), 'page', `${w} × ${h} stays Fit page at 1440 × 948`);
+  // A narrow very tall page (narrower than the stage) still reads from its top at 100%, as in 1.16.
+  const narrow = canvas('page', 1000, 6000, {width:1920, height:1032});
+  assert.equal(narrow.defaultFit(), 'width');
+  assert.deepEqual(narrow.fittedView(), {zoom:1, x:460, y:0});
   // A small tall image that nearly fits shows whole; one that does not reads from its top at 100%.
   assert.equal(shapeFit(room, 300, 900), 'page');
   assert.equal(shapeFit(room, 600, 2400), 'width');
-  // On a phone the same long page is not much taller than the stage in proportion: whole.
-  assert.equal(shapeFit({width:390, height:700}, 2344, 6441), 'page');
+  // On a phone the decide tile is close enough to whole; the longer page still fits its width.
+  assert.equal(shapeFit({width:390, height:700}, 2344, 4833), 'page');
+  assert.equal(shapeFit({width:390, height:700}, 2344, 6441), 'width');
   // Documents always fit their width; a PDF or video fills the stage, so it fits whole.
   assert.equal(canvas('width', 1000, 720).defaultFit(), 'width');
   assert.equal(canvas('page', 1440, 948).defaultFit(), 'page');
@@ -110,6 +121,63 @@ test('The default fit follows the kind, and for media a page-like tall shape; a 
   assert.ok(Math.abs(tall.fittedView().zoom - 948/6441) < 1e-9);
   tall.setFitMode('page');
   assert.deepEqual([tall.fitChoice, tall.currentFit()], [null, 'width']);
+});
+const live = (w, h, area = {width:1440, height:848}, extra = {}) => Object.assign(Object.create(ReaderCanvas.prototype), {fill:false, fitMode:'page', fitChoice:null, fitted:true, view:{zoom:1,x:0,y:0}, glide:0, backView:null,
+  area:() => area, sheet:{offsetWidth:w, offsetHeight:h}, stage:{clientWidth:area.width, clientHeight:area.height, style:{setProperty(){}}, dataset:{}}, plane:{style:{}},
+  onChange(){}, onBack(){}, stopGlide(){}, fitSize:() => ({width:w, height:h}), ...extra});
+test('The pill names the fit in use and switches to the other; F does the same', () => {
+  const tile = live(2344, 4833);
+  tile.rest();
+  assert.equal(tile.fitInUse(), 'width');
+  assert.ok(Math.abs(tile.view.zoom - 1440/2344) < 1e-9 && tile.view.y === 0);
+  tile.toggleFit();
+  assert.deepEqual([tile.fitInUse(), tile.fitChoice], ['page', 'page']);
+  assert.ok(Math.abs(tile.view.zoom - 848/4833) < 1e-9);
+  tile.toggleFit();
+  assert.deepEqual([tile.fitInUse(), tile.fitChoice], ['width', null], 'Back to the default, which stays adaptive');
+  // Zoomed off any fit, the pill goes back to the fit to show.
+  tile.zoomTo(.3);
+  assert.equal(tile.fitInUse(), null);
+  tile.toggleFit();
+  assert.equal(tile.fitInUse(), 'width');
+  // Where both fits are the same, the pill stays put.
+  const icon = live(96, 96);
+  icon.rest();
+  assert.deepEqual([icon.sameFits(), icon.fitInUse(), icon.toggleFit()], [true, 'page', false]);
+  // A filled page has no fit in use.
+  assert.equal(live(1000, 720, undefined, {fill:true}).fitInUse(), null);
+});
+test('− and + stop on Fit width and Fit page when a 1.25× step would pass them', () => {
+  const tile = live(2344, 4833), width = 1440/2344, page = 848/4833;
+  tile.fit('page');
+  const steps = [];
+  for (let i = 0; i < 8; i++) { tile.stepZoom(1); steps.push(Math.round(tile.view.zoom * 1000) / 10); }
+  assert.deepEqual(steps, [21.9, 27.4, 34.3, 42.8, 53.5, 61.4, 76.8, 96]);
+  tile.view = {...tile.view, zoom:.75}; tile.fitted = false;
+  tile.stepZoom(-1);
+  assert.ok(Math.abs(tile.view.zoom - width) < 1e-9, 'Down from 75% stops at Fit width');
+  assert.equal(tile.fitInUse(), 'width', 'A fit reached by stepping counts as the fit in use');
+  tile.view = {...tile.view, zoom:.2};
+  tile.stepZoom(-1);
+  assert.ok(Math.abs(tile.view.zoom - page) < 1e-9, 'Down from 20% stops at Fit page');
+  tile.stepZoom(-1);
+  assert.ok(Math.abs(tile.view.zoom - page / 1.25) < 1e-9, 'then steps on');
+  // A filled page zooms as the browser does, without stops.
+  const filled = live(1000, 720, undefined, {fill:true, syncFitSize(){}});
+  filled.stepZoom(1);
+  assert.equal(filled.view.zoom, 1.25);
+});
+test('A scroll gesture keeps to its main direction over fixed-size content', () => {
+  const tile = live(2344, 4833);
+  tile.rest();
+  assert.deepEqual(tile.steadyWheel(3, 40, {}, 1000), {dx:0, dy:40});
+  assert.deepEqual(tile.steadyWheel(30, 10, {}, 1100), {dx:0, dy:10}, 'Drift sideways mid-gesture is dropped');
+  assert.deepEqual(tile.steadyWheel(30, 2, {}, 1100 + STEADY_PAUSE + 1), {dx:30, dy:0}, 'After a pause a new gesture picks its own direction');
+  assert.deepEqual(tile.steadyWheel(0, 50, {shiftKey:true}, 1400), {dx:0, dy:50}, 'Shift-scroll is left alone');
+  // Content far wider than the stage scrolls freely both ways.
+  const wide = live(2344, 4833);
+  wide.view = {zoom:1, x:0, y:0}; wide.fitted = false;
+  assert.deepEqual(wide.steadyWheel(3, 40, {}, 1000), {dx:3, dy:40});
 });
 test('Fit with a mode keeps that choice; plain Fit returns to the default', () => {
   const backs = [];
