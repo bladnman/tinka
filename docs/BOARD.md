@@ -33,7 +33,7 @@ belong to the project, not to Tinka.
   `ready` truthfully; mark ready after checking the actual interaction.
 
 Look for `TINKA.md` and `tinka/project.json` in the containing project. They
-identify the installation and restore command. If the app is missing, the
+identify the installation and its install command. If Tinka is not installed yet, the
 manifests, design sources and handoffs are still readable; do not replace them
 with a fresh board. Keep this whole folder, including disk notes, in project
 version control or another explicit backup.
