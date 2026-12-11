@@ -21,13 +21,23 @@ A legacy `~/.config/tinka/workspaces.json` file can supply older
 Do not depend on that machine's registry when preparing a portable project.
 The app never reads a registry or discovers other processes.
 
-When a project has no `tinka/app` yet—a new project made from a template, say, since
+When `tinka/app` and `tinka/project.json` are already present without `tinka/local`
+(for example, a project copied from a pre-installed template), `start`—and any other
+`--config tinka/local/config.json` command (`inbox`, `tools call`, `update`)—validates
+`tinka/project.json` and creates `<boards>` and `tinka/local/config.json` (with a
+random auto port) automatically on first run, with no `setup.mjs` step. If an
+existing `tinka/local/config.json` points at another folder's `boardsRoot` (such as
+after copying a project with its `tinka/local/` folder), Tinka refuses with an
+actionable error rather than touching the other project's boards.
+
+When a project has no `tinka/app` yet—after cloning from Git, say, since
 `tinka/app/` and `tinka/local/` are git-ignored—Tinka is simply not installed on this
-machine yet. That is normal and nothing was lost: tell the user you are installing
-Tinka, not that it is missing. Say restoring only when the project clearly used Tinka
-before: its boards already hold work (after cloning to another machine, say), or its
-app folder was removed. To install, restore or update Tinka, run
-`node tinka/setup.mjs` (or `node /absolute/tinka-install.mjs --project /absolute/project`).
+machine yet. That is normal and nothing was lost: on a new project with empty boards,
+tell the user you are installing Tinka, not that it is missing. Say restoring only
+when the project clearly used Tinka before: its boards already hold work (after
+cloning to another machine, say), or its app folder was removed. To install, restore
+or update Tinka, run `node tinka/setup.mjs` (or
+`node /absolute/tinka-install.mjs --project /absolute/project`).
 It installs the latest online release (`https://tinka.metal-sole.com/version.txt`, falling back to `HEAD https://github.com/bladnman/tinka/releases/latest` redirect and direct release assets with `User-Agent: tinka-updater`; silent fallback to `tinka/packages/` only if `tinka/app` is missing and offline; `--zip PATH --checksum PATH` for local candidate testing) and creates local config from relative paths while preserving all boards and disk notes. If no setup exists, follow the root
 README's installation procedure; no separate skill is required. Ask for a location only
 when the project gives none. Recommend visible `tinka/` for tooling and

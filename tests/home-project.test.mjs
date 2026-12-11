@@ -16,9 +16,9 @@ test('Home identifies portable roots independently of labels and app location',a
    await writeFile(manifest,JSON.stringify({schemaVersion:1,projectLabel:'Original label',boards:'custom/nested/boards'}));
    const config=await loadConfig(configPath);
    assert.equal(config.projectRoot,root);assert.equal(publicConfig(config).projectRoot,root);
-   // A stale or moved manifest must not assert a root for unrelated boards.
+   // A stale or copied local config whose boardsRoot disagrees with project.json must be refused.
    await writeFile(manifest,JSON.stringify({schemaVersion:1,boards:'other/boards'}));
-   assert.equal((await loadConfig(configPath)).projectRoot,null);
+   await assert.rejects(loadConfig(configPath),/Local config belongs to another location or project/);
   }
   const boards=path.join(temporary,'manual-boards'),configPath=path.join(temporary,'manual.json');await mkdir(boards);
   await writeFile(configPath,JSON.stringify({schemaVersion:1,port:45000,projectLabel:'Renamed label',boardsRoot:boards}));

@@ -51,7 +51,7 @@ function inside(base, candidate) {
 }
 async function exists(candidate) {
   try { return await lstat(candidate); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; }
 }
 // Shared only by cooperating start/install commands for this app copy. No registry.
 function processAlive(pid) {
@@ -293,10 +293,42 @@ async function portableRootFor(installDir, external) {
   const tooling = path.dirname(installDir);
   if (external.configPath !== path.join(tooling, 'local/config.json')) return null;
   const manifest = await readFile(path.join(tooling, 'project.json'), 'utf8').then(JSON.parse).catch(() => null);
-  if (!manifest || manifest.schemaVersion !== 1 || typeof manifest.boards !== 'string' || !manifest.boards || path.isAbsolute(manifest.boards)) return null;
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) || typeof manifest.boards !== 'string' || !manifest.boards.trim() || path.isAbsolute(manifest.boards) || manifest.boards.includes('\0') || manifest.boards.includes('\\') || /^[A-Za-z]:/.test(manifest.boards) || manifest.boards.split('/').includes('..')) return null;
   const root = path.dirname(tooling);
   const boards = await realpath(path.resolve(root, manifest.boards)).catch(() => null);
-  return boards === external.boardsRoot && inside(root, boards) ? root : null;
+  return boards === external.boardsRoot && inside(root, boards) && !inside(tooling, boards) && !inside(boards, tooling) ? root : null;
+}
+
+async function resolveProjectBoardsPath(root, directory, boards) {
+  if (typeof boards !== 'string' || !boards.trim() || boards.includes('\0') || boards.includes('\\') || /^[A-Za-z]:/.test(boards) || path.isAbsolute(boards) || boards.split('/').includes('..')) {
+    throw new Error('Project boards must use a relative path inside the project, outside tinka/.');
+  }
+  const boardsLexical = path.resolve(root, boards);
+  if (boardsLexical === root || !inside(root, boardsLexical) || inside(directory, boardsLexical) || inside(boardsLexical, directory)) {
+    throw new Error('Project boards must use a relative path inside the project, outside tinka/.');
+  }
+  let cursor = root;
+  for (const segment of path.relative(root, boardsLexical).split(path.sep)) {
+    const next = path.join(cursor, segment);
+    const info = await exists(next);
+    if (!info) { cursor = next; continue; }
+    if (info.isSymbolicLink()) {
+      const target = await realpath(next).catch(() => null);
+      if (!target || target === root || !inside(root, target) || inside(directory, target) || inside(target, directory)) {
+        throw new Error('Project boards leave this checkout.');
+      }
+      cursor = target;
+    } else if (!info.isDirectory()) {
+      throw new Error('Project boards path must be a directory.');
+    } else {
+      const actual = await realpath(next);
+      if (actual === root || !inside(root, actual) || inside(directory, actual) || inside(actual, directory)) {
+        throw new Error('Project boards leave this checkout.');
+      }
+      cursor = actual;
+    }
+  }
+  return cursor;
 }
 
 async function validateExternal(configInput, installCanonical) {
@@ -596,27 +628,30 @@ export async function main(args = process.argv.slice(2)) {
     if (await exists(directory) && await realpath(directory) !== directory) throw new Error('The project tinka folder must not be a symlink.');
     const manifest = path.join(directory, 'project.json');
     settings = await exists(manifest) ? JSON.parse(await readFile(manifest, 'utf8')) : null;
-    if (settings && (settings.schemaVersion !== 1 || typeof settings.boards !== 'string' || !settings.boards || path.isAbsolute(settings.boards) || typeof settings.projectLabel !== 'string' || !settings.projectLabel.trim())) throw new Error('Invalid tinka/project.json.');
+    if (settings && (!settings || typeof settings !== 'object' || Array.isArray(settings) || (settings.schemaVersion !== undefined && settings.schemaVersion !== 1) || typeof settings.boards !== 'string' || !settings.boards.trim() || path.isAbsolute(settings.boards) || (settings.projectLabel !== undefined && (typeof settings.projectLabel !== 'string' || !settings.projectLabel.trim())) || (settings.name !== undefined && (typeof settings.name !== 'string' || !settings.name.trim())) || (settings.repo !== undefined && (typeof settings.repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(settings.repo) || settings.repo.split('/').some(part => part === '.' || part === '..'))))) throw new Error('Invalid tinka/project.json.');
+    const settingsLabel = settings?.projectLabel?.trim() || settings?.name?.trim();
     const boards = options['--boards'] || settings?.boards || 'design/boards';
-    const boardsPath = path.resolve(project, boards);
-    if (path.isAbsolute(boards) || !inside(project, boardsPath) || inside(directory, boardsPath) || inside(boardsPath, directory)) throw new Error('Project boards must use a relative path inside the project, outside tinka/.');
-    if (settings && ((options['--boards'] && options['--boards'] !== settings.boards) || (options['--label'] && options['--label'] !== settings.projectLabel))) throw new Error('Existing project settings differ.');
-    if (await exists(boardsPath) && !inside(project, await realpath(boardsPath))) throw new Error('Project boards leave this checkout.');
+    if (settings && ((options['--boards'] && options['--boards'] !== settings.boards) || (options['--label'] && settingsLabel && options['--label'] !== settingsLabel))) throw new Error('Existing project settings differ.');
+    const expectedBoards = await resolveProjectBoardsPath(project, directory, boards);
     installDir = path.join(directory, 'app');
     const local = path.join(directory, 'local');
     if (await exists(local) && await realpath(local) !== local) throw new Error('The local config folder must not be a symlink.');
     const localConfig = path.join(local, 'config.json');
     if (await exists(localConfig)) {
       const config = JSON.parse(await readFile(localConfig, 'utf8'));
-      if (config.boardsRoot !== await realpath(boardsPath) || config.projectLabel !== (options['--label'] || settings?.projectLabel || path.basename(project))) throw new Error('Local config belongs to another location or project. Inspect tinka/local before restoring.');
+      const configuredBoards = typeof config?.boardsRoot === 'string' && path.isAbsolute(config.boardsRoot) ? await canonicalFuturePath(config.boardsRoot) : null;
+      if (configuredBoards !== expectedBoards) throw new Error('Local config belongs to another location or project. Inspect tinka/local before restoring.');
+      await mkdir(expectedBoards, { recursive: true });
+      const canonicalBoards = await realpath(expectedBoards);
+      if (canonicalBoards === project || !inside(project, canonicalBoards) || inside(directory, canonicalBoards) || inside(canonicalBoards, directory)) throw new Error('Project boards leave this checkout.');
       configPath = localConfig;
     } else {
-      await mkdir(boardsPath, { recursive: true });
-      const canonicalBoards = await realpath(boardsPath);
-      if (!inside(project, canonicalBoards) || inside(directory, canonicalBoards)) throw new Error('Project boards leave this checkout.');
+      await mkdir(expectedBoards, { recursive: true });
+      const canonicalBoards = await realpath(expectedBoards);
+      if (canonicalBoards === project || !inside(project, canonicalBoards) || inside(directory, canonicalBoards) || inside(canonicalBoards, directory)) throw new Error('Project boards leave this checkout.');
       await mkdir(local, { recursive: true });
       if (await realpath(local) !== local) throw new Error('The local config folder must not be a symlink.');
-      await writeFile(localConfig, `${JSON.stringify({ schemaVersion: 1, port: randomInt(45000, 46000), portMode: 'auto', projectLabel: options['--label'] || settings?.projectLabel || path.basename(project), boardsRoot: canonicalBoards, title: 'Tinka' }, null, 2)}\n`, { flag: 'wx' });
+      await writeFile(localConfig, `${JSON.stringify({ schemaVersion: 1, port: randomInt(45000, 46000), portMode: 'auto', projectLabel: (options['--label'] || settingsLabel || path.basename(project)).trim(), boardsRoot: canonicalBoards, title: 'Tinka' }, null, 2)}\n`, { flag: 'wx' });
       configPath = localConfig;
     }
     const installedPkgPath = path.join(installDir, 'package.json');
@@ -627,6 +662,7 @@ export async function main(args = process.argv.slice(2)) {
   }
   const requestedVersion = options['--version'] || null;
   const repo = options['--repo'] || settings?.repo || DEFAULT_REPO;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some(part => part === '.' || part === '..')) throw new Error('--repo must be OWNER/REPO.');
   let source;
   if (options['--zip']) {
     source = {

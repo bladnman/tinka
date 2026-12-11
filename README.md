@@ -77,7 +77,11 @@ Commit `TINKA.md`, `AGENTS.md`, `tinka/project.json`, `tinka/setup.mjs`, `tinka/
 and complete boards. Tinka is never version-pinned: `tinka/project.json` holds
 `{ "schemaVersion": 1, "projectLabel": "...", "boards": "...", "repo": "bladnman/tinka" }`,
 while what is currently installed on this machine lives locally in ignored
-`tinka/app/package.json` and `tinka/app/INSTALLATION.json`. On a new machine (or whenever
+`tinka/app/package.json` and `tinka/app/INSTALLATION.json`. When `tinka/app/` is
+already present alongside `tinka/project.json` (such as a project copied from a
+pre-installed template without `tinka/local/`), running `start` (or any command with
+`--config tinka/local/config.json`) creates `tinka/local/config.json` and the boards
+folder automatically on first run. On a new machine without `tinka/app/` (or whenever
 you want to install or update to the latest release), run from the checked-out root:
 
 ```sh
